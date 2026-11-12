@@ -164,7 +164,8 @@ end
     bundle(hvs; kwargs...)
 
 Bundle (superpose) a collection of hypervectors into a single hypervector that is
-similar to every input. Overloaded as the `+` operator.
+similar to every input. Overloaded as the `+` operator. Returns a hypervector of
+the same type as the inputs.
 
 The aggregation rule depends on the hypervector type: majority vote with
 deterministic tie-breaking ([`BinaryHV`](@ref), [`BipolarHV`](@ref)), elementwise
@@ -185,6 +186,38 @@ addition ([`TernaryHV`](@ref), [`RealHV`](@ref)), fuzzy aggregation
     Folding pairwise does **not**: `(x + y) + z`, `reduce(+, hvs)` and `foldl(+, hvs)`
     bundle a bundle. The result is heavily biased towards the last inputs and loses the
     defining property that a bundle is equally similar to each of its parts.
+
+# Keyword arguments
+
+Forwarded to the type's aggregation rule: `rng` breaks majority-vote ties for
+[`BinaryHV`](@ref) and [`BipolarHV`](@ref), and `normalize` controls whether the
+elementwise sum is collapsed back to `{-1, 0, +1}` for [`TernaryHV`](@ref).
+
+# Examples
+
+```jldoctest
+julia> u = BipolarHV(; D = 10_000, seed = 1);
+
+julia> v = BipolarHV(; D = 10_000, seed = 2);
+
+julia> w = BipolarHV(; D = 10_000, seed = 3);
+
+julia> all(similarity(bundle([u, v, w]), x) > 0.4 for x in (u, v, w))
+true
+```
+
+`bundle`, `sum` and a chained `+` are the same m-way operation:
+
+```jldoctest
+julia> u = BipolarHV(; D = 10_000, seed = 1);
+
+julia> v = BipolarHV(; D = 10_000, seed = 2);
+
+julia> w = BipolarHV(; D = 10_000, seed = 3);
+
+julia> bundle([u, v, w]) == u + v + w == sum([u, v, w])
+true
+```
 
 # See also
 
@@ -220,6 +253,20 @@ self-inverse ([`BinaryHV`](@ref), [`BipolarHV`](@ref)), elementwise multiplicati
 ([`TernaryHV`](@ref), [`RealHV`](@ref)), fuzzy XOR ([`GradedHV`](@ref),
 [`GradedBipolarHV`](@ref)) or complex multiplication ([`FHRR`](@ref)).
 
+# Examples
+
+```jldoctest
+julia> u = BipolarHV(; D = 10_000, seed = 1);
+
+julia> v = BipolarHV(; D = 10_000, seed = 2);
+
+julia> abs(similarity(bind(u, v), u)) < 0.05   # dissimilar to its inputs
+true
+
+julia> bind(u, u) == BipolarHV(ones(Int, 10_000))   # XOR binding is self-inverse
+true
+```
+
 # See also
 
 [`bundle`](@ref), [`unbind`](@ref), [`similarity`](@ref)
@@ -254,6 +301,28 @@ division.
     candidate hypervectors, or use [`FHRR`](@ref) or [`BipolarHV`](@ref) if you
     need exact unbinding.
 
+# Examples
+
+```jldoctest
+julia> u = BipolarHV(; D = 10_000, seed = 1);
+
+julia> v = BipolarHV(; D = 10_000, seed = 2);
+
+julia> unbind(bind(u, v), v) == u
+true
+
+julia> (u * v) / v == u          # the operator spelling
+true
+```
+
+Unbinding throws for [`RealHV`](@ref):
+
+```jldoctest
+julia> unbind(RealHV(; D = 10), RealHV(; D = 10))
+ERROR: ArgumentError: real-valued MAP binding is not exactly invertible; recover bound information with `similarity` against candidate hypervectors, or use `FHRR` or `BipolarHV` if you need exact unbinding
+[...]
+```
+
 # See also
 
 [`bind`](@ref), [`bundle`](@ref), [`similarity`](@ref)
@@ -275,21 +344,55 @@ Base.:/(hv1::HV, hv2::HV) where {HV <: AbstractHV} = unbind(hv1, hv2)
 
 # Shifting / Permutation
 """
-    shift!(hv::AbstractHV, k::Int)
+    shift!(hv::AbstractHV, k::Integer = 1)
 
-Permutes hypervector in-place by a specified number of shifts.
-
-This operations is used to assign an order to hypervectors.
+Circularly shift `hv` by `k` positions in place and return it. This is the
+mutating counterpart of [`shift`](@ref), which documents what shifting encodes;
+[`ρ!`](@ref) is an alias.
 """
 shift!(hv::AbstractHV, k = 1) = (circshift!(hv.v, k); hv)
 
 
 """
-    shift(hv::AbstractHV, k::Int)
+    shift(hv::AbstractHV, k::Integer = 1)
 
-Permutes hypervector in-place by a specified number of shifts.
+Circularly shift `hv` by `k` positions and return the result as a new hypervector
+of the same type. [`shift!`](@ref) shifts in place, and [`ρ`](@ref) is an alias.
 
-This operations is used to assign an order to hypervectors.
+Shifting is the permutation primitive that encodes *position*. The result is
+quasi-orthogonal to the input, so composing shift with [`bind`](@ref) is what
+makes [`bindsequence`](@ref) and [`ngrams`](@ref) order-sensitive. A shift by `k`
+is undone by a shift by `-k`.
+
+# Examples
+
+```jldoctest
+julia> v = BinaryHV([1, 1, 0, 0, 0]);
+
+julia> shift(v, 1)
+5-element BinaryHV with 2 true and 3 false:
+ 0
+ 1
+ 1
+ 0
+ 0
+
+julia> shift(v, 3) |> x -> shift(x, -3) == v
+true
+```
+
+A shifted hypervector is quasi-orthogonal to the original:
+
+```jldoctest
+julia> v = BipolarHV(; D = 10_000, seed = 1);
+
+julia> abs(similarity(shift(v, 1), v)) < 0.05
+true
+```
+
+# See also
+
+[`shift!`](@ref), [`ρ`](@ref), [`bindsequence`](@ref), [`ngrams`](@ref)
 """
 function shift(hv::AbstractHV, k = 1)
     r = similar(hv)
@@ -309,16 +412,17 @@ function shift(hv::V, k = 1) where {V <: Union{BinaryHV, BipolarHV}}
 end
 
 """
-    ρ(hv::AbstractHV, k::Int = 1)
+    ρ(hv::AbstractHV, k::Integer = 1)
 
-Alias of [`shift`](@ref).
+Alias of [`shift`](@ref): return `hv` circularly shifted by `k` positions.
 """
 ρ(hv::AbstractHV, k = 1) = shift(hv, k)
 
 """
-    ρ!(hv::AbstractHV, k::Int = 1)
+    ρ!(hv::AbstractHV, k::Integer = 1)
 
-Alias of [`shift!`](@ref).
+Alias of [`shift!`](@ref): circularly shift `hv` by `k` positions in place and
+return it.
 """
 ρ!(hv::AbstractHV, k = 1) = shift!(hv, k)
 
@@ -440,22 +544,41 @@ function perturbate!(::Type{HVBitVec}, hv::AbstractHV, binargs; rng::AbstractRNG
 end
 
 """
-    perturbate!(hv::AbstractHV, args...; rng::AbstractRNG = Random.GLOBAL_RNG)
+    perturbate!(hv::AbstractHV, sel[, dist]; rng = Random.default_rng())
 
-Perturbate hypervectors by randomly flipping values.
-
-Refer to [`perturbate`](@ref) for example use cases.
+Randomly corrupt `hv` in place at the positions selected by `sel` and return it.
+This is the mutating counterpart of [`perturbate`](@ref), which documents how
+`sel` and `dist` select and alter positions.
 """
 perturbate!(hv, args...; rng::AbstractRNG = Random.default_rng()) = perturbate!(vectype(hv), hv, args...; rng = rng)
 
 """
-    perturbate(hv::AbstractHV, args...; rng::AbstractRNG = Random.GLOBAL_RNG)
+    perturbate(hv::AbstractHV, m::Integer; rng = Random.default_rng())
+    perturbate(hv::AbstractHV, p::Real; rng = Random.default_rng())
+    perturbate(hv::AbstractHV, I; rng = Random.default_rng())
+    perturbate(hv::AbstractHV, sel[, dist]; rng = Random.default_rng())
 
-Perturbate hypervectors by randomly flipping values.
+Randomly corrupt a hypervector at selected positions and return the result as a
+new hypervector of the same type; [`perturbate!`](@ref) does the same in place.
+Perturbation models noise, and the similarity between a hypervector and its
+perturbation decreases with the number of positions touched.
+
+The positions are chosen by the second argument:
+
+- an `Integer` `m`: exactly `m` positions, chosen uniformly at random
+- a `Real` `p ∈ [0, 1]`: a fraction of the hypervector, `round(Int, p * D)` positions
+- anything else: the positions themselves, either indices or a length-`D` `BitVector` mask
+
+What happens at those positions depends on how the type stores its elements.
+[`BinaryHV`](@ref) and [`BipolarHV`](@ref) are bit-stored, so their elements are
+*flipped*. The remaining types *resample* from a distribution: the optional
+positional `dist` argument, which defaults to the vector's own element
+distribution `eldist(hv)`. [`FHRR`](@ref) instead resamples the phase uniformly,
+keeping every element on the unit circle, and accepts no `dist`.
 
 # Examples
 
-```julia-repl
+```jldoctest
 julia> v = BinaryHV(ones(10))
 10-element BinaryHV with 10 true and 0 false:
  1
@@ -469,33 +592,7 @@ julia> v = BinaryHV(ones(10))
  1
  1
 
-julia> perturbate(v, 1)
-10-element BinaryHV with 9 true and 1 false:
- 1
- 1
- 1
- 1
- 1
- 0
- 1
- 1
- 1
- 1
-
-julia> perturbate(v, 0.5)
-10-element BinaryHV with 5 true and 5 false:
- 0
- 1
- 1
- 0
- 1
- 0
- 0
- 1
- 0
- 1
-
-julia> perturbate(v, [1,2,3])
+julia> perturbate(v, [1, 2, 3])   # flip these positions
 10-element BinaryHV with 7 true and 3 false:
  0
  0
@@ -508,6 +605,19 @@ julia> perturbate(v, [1,2,3])
  1
  1
 ```
+
+Flipping a fraction `p` of a bipolar hypervector costs `2p` of cosine similarity:
+
+```jldoctest
+julia> v = BipolarHV(; D = 10_000, seed = 1);
+
+julia> round(similarity(v, perturbate(v, 0.25; rng = Xoshiro(42))); digits = 2)
+0.5
+```
+
+# See also
+
+[`perturbate!`](@ref), [`similarity`](@ref)
 """
 perturbate(hv::AbstractHV, args...; rng::AbstractRNG = Random.default_rng(), kwargs...) = perturbate!(copy(hv), args...; rng = rng, kwargs...)
 

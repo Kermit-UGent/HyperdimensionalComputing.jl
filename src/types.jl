@@ -97,92 +97,127 @@ Base.similar(hv::HV) where {HV <: AbstractHV} = HV(; D = length(hv))
 Base.size(hv::AbstractHV) = size(hv.v)
 Base.sum(hv::AbstractHV) = sum(hv.v)
 
+"""
+    norm(hv::AbstractHV)
+
+Euclidean norm of a hypervector, computed over its element *values*.
+
+For [`BipolarHV`](@ref) every element is ±1 by construction, so the norm is
+exactly `sqrt(D)` and is returned without touching the stored bits.
+
+# Examples
+
+```jldoctest
+julia> norm(BipolarHV([1, -1, 1, -1]))
+2.0
+
+julia> norm(BipolarHV(; D = 10_000)) == sqrt(10_000)
+true
+```
+"""
 LinearAlgebra.norm(hv::AbstractHV) = norm(hv.v)
 
 """
     normalize!(hv::AbstractHV)
 
-Normalize the input hypervector.
+Return `hv` with its elements brought back into the type's domain, in place.
+[`normalize`](@ref) does the same on a copy.
+
+Operations such as [`bundle`](@ref) may leave a hypervector outside its nominal
+domain — a `TernaryHV` holding accumulated counts, an `FHRR` whose elements have
+drifted off the unit circle. Normalizing restores the invariant. What that means
+depends on the type:
+
+| Type | Effect |
+|:-----|:-------|
+| [`BinaryHV`](@ref), [`BipolarHV`](@ref) | none; bit storage is always in domain |
+| [`TernaryHV`](@ref) | clamp to `{-1, 0, +1}` |
+| [`GradedHV`](@ref) | clamp to `[0, 1]` |
+| [`GradedBipolarHV`](@ref) | clamp to `[-1, 1]` |
+| [`RealHV`](@ref) | rescale so the elements match the standard deviation of `distr` |
+| [`FHRR`](@ref) | divide each element by its modulus, returning it to the unit circle |
 
 # Examples
 
-```julia-repl
-julia> v = bundle([encode(TernaryHV, i; D = 8) for i in 1:100])
+```jldoctest
+julia> v = bundle([TernaryHV(; D = 8, seed = i) for i in 1:5])
 8-element TernaryHV{Int64} with 4 positives, 0 zeros, and 4 negatives:
-  12
-  -2
- -16
-  12
-  -4
-   6
-  12
- -12
+ -5
+  1
+ -1
+ -3
+ -1
+  3
+  3
+  5
 
 julia> normalize!(v)
 8-element TernaryHV{Int64} with 4 positives, 0 zeros, and 4 negatives:
-  1
- -1
  -1
   1
  -1
-  1
-  1
  -1
+ -1
+  1
+  1
+  1
 
-julia> v
+julia> v   # modified in place
 8-element TernaryHV{Int64} with 4 positives, 0 zeros, and 4 negatives:
-  1
- -1
  -1
   1
  -1
-  1
-  1
  -1
+ -1
+  1
+  1
+  1
+```
+
+# See also
+
+[`normalize`](@ref), [`bundle`](@ref)
 """
 normalize!(hv::AbstractHV) = hv
 
 """
     normalize(hv::AbstractHV)
 
-Return a copy of the normalized version of the input hypervector.
+Return a normalized copy of `hv`, leaving the original untouched.
+[`normalize!`](@ref) normalizes in place and documents what normalization means
+for each type.
 
-# Example
+# Examples
 
-```julia-repl
-julia> v = bundle([encode(TernaryHV, i; D = 8) for i in 1:100])
-8-element TernaryHV{Int64} with 4 positives, 0 zeros, and 4 negatives:
-  12
-  -2
- -16
-  12
-  -4
-   6
-  12
- -12
+```jldoctest
+julia> v = bundle([TernaryHV(; D = 8, seed = i) for i in 1:5]);
 
 julia> normalize(v)
 8-element TernaryHV{Int64} with 4 positives, 0 zeros, and 4 negatives:
-  1
- -1
  -1
   1
  -1
-  1
-  1
  -1
+ -1
+  1
+  1
+  1
 
-julia> v
+julia> v   # unchanged
 8-element TernaryHV{Int64} with 4 positives, 0 zeros, and 4 negatives:
-  12
-  -2
- -16
-  12
-  -4
-   6
-  12
- -12
+ -5
+  1
+ -1
+ -3
+ -1
+  3
+  3
+  5
 ```
+
+# See also
+
+[`normalize!`](@ref), [`bundle`](@ref)
 """
 normalize(hv::AbstractHV) = (c = copy(hv); normalize!(c); c)
 
@@ -643,8 +678,9 @@ eldist(hv::RealHV) = hv.distr
 
 A graded hypervector with elements in the fuzzy-membership interval `[0, 1]`.
 Elements are drawn from a distribution with support in `[0, 1]` (uniform
-`Beta(1, 1)` by default, via the `distr` keyword); values passed as data are
-clamped to `[0, 1]`.
+`Beta(1, 1)` by default, via the `distr` keyword); values passed as data must lie
+in `[0, 1]`, and out-of-range input throws. To bring an out-of-domain vector back
+into range deliberately, use [`normalize`](@ref).
 
 Operations follow fuzzy logic: `bind` is the fuzzy XOR
 `(1 - x) * y + x * (1 - y)`, `bundle` uses the three-valued π aggregation, and
@@ -733,7 +769,8 @@ empty_vector(hv::GradedHV) = fill!(zero(hv.v), 0.5)
 A graded bipolar hypervector with elements in `[-1, 1]`, the bipolar counterpart of
 [`GradedHV`](@ref). Elements are drawn from a distribution with support in `[-1, 1]`
 (the scaled uniform `2Beta(1, 1) - 1` by default, via the `distr` keyword); values
-passed as data are clamped to `[-1, 1]`.
+passed as data must lie in `[-1, 1]`, and out-of-range input throws. To bring an
+out-of-domain vector back into range deliberately, use [`normalize`](@ref).
 
 Operations are the fuzzy-logic operations of [`GradedHV`](@ref) mapped to the
 bipolar interval: `bind` is fuzzy XOR and `bundle` the three-valued π aggregation,
@@ -896,7 +933,8 @@ Base.similar(hv::FHRR{<:Complex{R}}) where {R} = FHRR(exp.(2π * im .* rand(R, l
 """
     normalize!(hv::FHRR)
 
-A Fourier Holographic Reduced Representation is normalized by setting the norm of each complex element to 1.
+Divide each element by its modulus, returning every element of `hv` to the
+complex unit circle, and return `hv`.
 """
 function normalize!(hv::FHRR)
     hv.v ./= abs.(hv.v)

@@ -4,6 +4,27 @@ This file implements all similarity metrics + modules for finding the closest ma
 
 using LinearAlgebra
 
+"""
+    dot(u::AbstractHV, v::AbstractHV)
+
+Inner product of two hypervectors, computed over their element *values*.
+
+[`BipolarHV`](@ref) stores its ±1 elements as a `BitVector` with `true ↦ -1`, so
+the dot product of the stored bits is not the dot product of the elements; this
+method applies the correction that recovers the ±1 inner product.
+
+# Examples
+
+```jldoctest
+julia> u = BipolarHV([1, -1, 1, -1]);
+
+julia> dot(u, u)
+4
+
+julia> dot(u, BipolarHV([1, 1, 1, 1]))   # orthogonal
+0
+```
+"""
 LinearAlgebra.dot(u::AbstractHV, v::AbstractHV) = dot(u.v, v.v)
 
 LinearAlgebra.dot(u::BipolarHV, v::BipolarHV) = 4dot(u.v, v.v) - 2sum(u.v) - 2sum(v.v) + length(u)
@@ -103,12 +124,47 @@ chancesimilarity(::Type{<:GradedHV}) = 1 / 3
 chancesimilarity(hv::AbstractHV) = chancesimilarity(typeof(hv))
 
 """
+    similarity(u::AbstractHV, v::AbstractHV)
     similarity(u::AbstractVector, v::AbstractVector; method::Symbol)
 
-Computes similarity between two (hyper)vectors using a `method` ∈
-`[:cosine, :jaccard, :hamming]`. When no method is given, a default is used
-(cosine for vectors that can have negative elements and Jaccard for those that
-only have positive elements).
+Measure how alike two (hyper)vectors are, as a scalar. Aliased as [`δ`](@ref).
+
+For two hypervectors of the same type, the metric is chosen by dispatch and
+reported by [`similaritymetric`](@ref): cosine for the types that take negative
+values, Jaccard for [`BinaryHV`](@ref) and [`GradedHV`](@ref). Interpret the
+result against [`chancesimilarity`](@ref), which gives the score of an unrelated
+pair — `0.0` under cosine but `1/3` under Jaccard, so a raw number means little
+on its own.
+
+For plain vectors `method` is **required** and selects the metric explicitly:
+`:cosine`, `:jaccard`, or `:hamming` (which returns `length(u)` minus the Hamming
+distance, so larger is more similar). It can also be passed for hypervectors to
+override the type's default. Both vectors must have the same length.
+
+# Examples
+
+```jldoctest
+julia> u = BipolarHV([1, 1, 1, -1, -1, -1]);
+
+julia> v = BipolarHV([1, 1, -1, -1, 1, -1]);
+
+julia> round(similarity(u, v); digits = 4)   # cosine, by dispatch
+0.3333
+
+julia> similarity(BinaryHV([1, 1, 0, 0]), BinaryHV([1, 0, 0, 0]))   # Jaccard
+0.5
+```
+
+On plain vectors the metric has to be named:
+
+```jldoctest
+julia> similarity([1, 0, 1], [1, 1, 1]; method = :hamming)
+2
+```
+
+# See also
+
+[`similaritymetric`](@ref), [`chancesimilarity`](@ref), [`nearest_neighbor`](@ref)
 """
 function similarity(u::AbstractVector, v::AbstractVector; method::Symbol)
     @assert length(u) == length(v) "Vectors have to be of the same length"
@@ -126,8 +182,22 @@ end
 """
     similarity(hvs::AbstractVector{<:AbstractHV}; [method])
 
-Computes the similarity matrix for a vector of hypervectors using
-the similarity metrics defined by the pairwise version of `similarity`.
+Compute the full pairwise similarity matrix of `hvs`, using the same metric as
+the two-argument [`similarity`](@ref). Returns a symmetric `n × n`
+`Matrix{Float64}` with `S[i, j] == similarity(hvs[i], hvs[j])`.
+
+# Examples
+
+```jldoctest
+julia> u = BipolarHV([1, 1, 1, -1, -1, -1]);
+
+julia> v = BipolarHV([1, 1, -1, -1, 1, -1]);
+
+julia> round.(similarity([u, v]); digits = 4)
+2×2 Matrix{Float64}:
+ 1.0     0.3333
+ 0.3333  1.0
+```
 """
 function similarity(hvs::AbstractVector{<:AbstractHV}; kwargs...)
     n = length(hvs)
@@ -143,8 +213,19 @@ end
 """
     similarity(u::AbstractHV; [method])
 
-Create a function that computes the similarity between its argument and `u`` 
-using `similarity`, i.e. a function equivalent to `v -> similarity(u, v)`.
+Return a function equivalent to `v -> similarity(u, v)`, for mapping a fixed
+hypervector against many others. Keyword arguments are forwarded to each call.
+
+# Examples
+
+```jldoctest
+julia> u = BipolarHV([1, 1, 1, -1, -1, -1]);
+
+julia> v = BipolarHV([1, 1, -1, -1, 1, -1]);
+
+julia> round(similarity(u)(v); digits = 4)
+0.3333
+```
 """
 similarity(u::AbstractHV; kwargs...) = v -> similarity(u, v; kwargs...)
 
@@ -154,7 +235,18 @@ similarity(u::AbstractHV; kwargs...) = v -> similarity(u, v; kwargs...)
     δ(u::AbstractHV; [method])
     δ(hvs::AbstractVector{<:AbstractHV}; [method])
 
-Alias for `similarity`. See `similarity` for the main documentation.
+Alias for [`similarity`](@ref), which documents every form and its return value.
+
+# Examples
+
+```jldoctest
+julia> u = BipolarHV([1, 1, 1, -1, -1, -1]);
+
+julia> v = BipolarHV([1, 1, -1, -1, 1, -1]);
+
+julia> δ(u, v) == similarity(u, v)
+true
+```
 """
 const δ = similarity
 
@@ -169,17 +261,56 @@ nearest_neighbor(u::AbstractHV, collection::Dict; kwargs...) =
     maximum((similarity(u, xi; kwargs...), k, xi) for (k, xi) in collection)
 
 """
-    nearest_neighbor(u::AbstractHV, collection[, k::Int]; kwargs...)
+    nearest_neighbor(u::AbstractHV, collection; kwargs...)
+    nearest_neighbor(u::AbstractHV, collection, k::Int; kwargs...)
 
-Returns the element of `collection` that is most similar to `u`. 
+Find the element of `collection` most similar to `u`, by [`similarity`](@ref).
+This is the clean-up step that recovers a stored hypervector from a noisy one,
+such as the result of unbinding a [`hashtable`](@ref).
 
-Function outputs `(τ, i, xi)` with `τ` the highest similarity value,
-`i` the index (or key if `collection` is a dictionary) of the closest 
-neighbor and `xi` the closest vector. `kwargs` is an optional argument
-for the similarity search.
+The two forms return different shapes:
 
-If a number `k` is given, the `k` closest neighbor are returned, as a sorted
-list of `(τ, i)`.
+- without `k`, a single tuple `(τ, i, xi)` — the similarity, the index, and the
+  matching hypervector itself
+- with `k`, a `Vector` of the `k` best `(τ, i)` pairs sorted by decreasing
+  similarity, **without** the third element
+
+`i` is the index into `collection`, or its key when `collection` is a `Dict`.
+Keyword arguments are forwarded to [`similarity`](@ref), so `method` selects the
+metric in place of the type's default.
+
+# Examples
+
+```jldoctest nearestneighbor
+julia> vs = [BipolarHV(; D = 10_000, seed = i) for i in 1:3];
+
+julia> q = perturbate(vs[2], 0.2; rng = Xoshiro(7));   # a noisy copy of vs[2]
+
+julia> τ, i, xi = nearest_neighbor(q, vs);
+
+julia> i, xi == vs[2], round(τ; digits = 2)
+(2, true, 0.6)
+```
+
+With `k`, the pairs carry no hypervector:
+
+```jldoctest nearestneighbor
+julia> [i for (τ, i) in nearest_neighbor(q, vs, 2)]
+2-element Vector{Int64}:
+ 2
+ 1
+```
+
+For a `Dict`, the index is the key:
+
+```jldoctest nearestneighbor
+julia> nearest_neighbor(q, Dict("apple" => vs[1], "pear" => vs[2]))[2]
+"pear"
+```
+
+# See also
+
+[`similarity`](@ref), [`chancesimilarity`](@ref)
 """
 function nearest_neighbor(u::AbstractHV, collection, k::Int; kwargs...)
     sims = [

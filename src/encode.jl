@@ -97,7 +97,7 @@ abstract type AbstractEncoding end
 Sequence-encoding strategy: slide a window of length `k` over the sequence,
 treat every k-mer **substring as one atomic token**, hash it, and bundle the
 results with [`multiset`](@ref). This is the standard genomics/text encoding
-(k-mer profile) and resolves issue #53.
+(k-mer profile).
 
 Not the same operation as [`NGram`](@ref): `KMer` hashes each window as a
 whole, so `"AC"` and `"CA"` get unrelated hypervectors; `NGram` encodes the
@@ -155,6 +155,15 @@ Sequence-encoding strategy: encode each symbol to a hypervector and superpose
 them position-aware via [`bundlesequence`](@ref) (symbol `i` is shifted `i - 1`
 times). Similar sequences map to similar hypervectors; use [`KMer`](@ref) or
 [`NGram`](@ref) for local-window statistics instead.
+
+# Examples
+
+```jldoctest
+julia> hv = encode(BinaryHV, "ACGT", Sequence(); D = 64);
+
+julia> hv == encode(BinaryHV, "TGCA", Sequence(); D = 64)   # order matters
+false
+```
 """
 struct Sequence <: AbstractEncoding end
 
@@ -163,7 +172,16 @@ struct Sequence <: AbstractEncoding end
 
 Sequence-encoding strategy: encode each symbol to a hypervector and bundle them
 orderlessly with [`multiset`](@ref) -- the position-free counterpart of
-[`Sequence`](@ref) (and the `n = 1` corner of [`NGram`](@ref)).
+[`Sequence`](@ref), and equivalent to `NGram(1)`.
+
+# Examples
+
+```jldoctest
+julia> hv = encode(BinaryHV, "ACGT", BagOfSymbols(); D = 64);
+
+julia> hv == encode(BinaryHV, "TGCA", BagOfSymbols(); D = 64)   # order is ignored
+true
+```
 """
 struct BagOfSymbols <: AbstractEncoding end
 
@@ -563,14 +581,8 @@ RandomProjection{FHRR}: 3 features → 10000-dimensional FHRR (β = 0.5)
 
 julia> y = [0.7, -0.2, 0.4];   # ‖x - y‖ = 0.2
 
-julia> similarity(encode(rff, x), encode(rff, y)) ≈ exp(-(0.5 * 0.2)^2 / 2) atol = 0.02
-ERROR: ParseError:
-# Error @ none:1:69
-similarity(encode(rff, x), encode(rff, y)) ≈ exp(-(0.5 * 0.2)^2 / 2) atol = 0.02
-#                                                                   └──────────┘ ── extra tokens after end of expression
-Stacktrace:
- [1] top-level scope
-   @ none:1
+julia> isapprox(similarity(encode(rff, x), encode(rff, y)), exp(-(0.5 * 0.2)^2 / 2); atol = 0.02)
+true
 ```
 
 # See also
