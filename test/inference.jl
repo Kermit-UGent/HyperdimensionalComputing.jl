@@ -1,6 +1,6 @@
 @testset "inference" begin
 
-    import HyperdimensionalComputing: sim_cos, sim_jacc
+    import HyperdimensionalComputing: sim_cos, sim_jacc, dist_hamming
 
     @testset "BinaryHV" begin
         x = BinaryHV([true, false, true, true])
@@ -8,6 +8,14 @@
 
         @test similarity(x, y) ≈ 1 / 3 ≈ sim_jacc(x.v, y.v)
         @test similarity(x, y) == δ(x)(y)
+        @test dist_hamming(x, y) == 2
+        @test similarity(x, y; method = :hamming) == 2
+
+        # issue #76: non-64-aligned length checks BitVector chunk tail bits
+        a = BinaryHV(; D = 130, seed = 1)
+        b = BinaryHV(; D = 130, seed = 2)
+        @test similarity(a, b) ≈ dot(a.v, b.v) / sum(ai | bi for (ai, bi) in zip(a.v, b.v))
+        @test dist_hamming(a, b) == count(a.v .!= b.v)
     end
 
     @testset "GradedHV" begin
@@ -114,5 +122,14 @@
         @test nearest_neighbor(x, dict)[2] == 'e'
         top2 = nearest_neighbor(x, dict, 2)
         @test Set(last.(top2)) == Set("de")
+    end
+
+    # issue #76: similarity hot paths must not allocate
+    @testset "zero-allocation similarity" begin
+        check_zero_alloc(u, v) = (similarity(u, v); @allocated similarity(u, v))
+        @test check_zero_alloc(BinaryHV(; D = 1000, seed = 1), BinaryHV(; D = 1000, seed = 2)) == 0
+        @test check_zero_alloc(BipolarHV(; D = 1000, seed = 1), BipolarHV(; D = 1000, seed = 2)) == 0
+        @test check_zero_alloc(TernaryHV{Int32}(; D = 1000, seed = 1), TernaryHV{Int32}(; D = 1000, seed = 2)) == 0
+        @test check_zero_alloc(RealHV(randn(Float32, 1000)), RealHV(randn(Float32, 1000))) == 0
     end
 end

@@ -8,22 +8,64 @@ LinearAlgebra.dot(u::AbstractHV, v::AbstractHV) = dot(u.v, v.v)
 
 LinearAlgebra.dot(u::BipolarHV, v::BipolarHV) = 4dot(u.v, v.v) - 2sum(u.v) - 2sum(v.v) + length(u)
 
-sim_cos(u::AbstractVector, v::AbstractVector) = dot(u, v) / (norm(u) * norm(v))
-sim_cos(u::AbstractVector{<:Integer}, v::AbstractVector{<:Integer}) = begin
-    u64 = Int64.(u)
-    v64 = Int64.(v)
-    dot(u64, v64) / (norm(u64) * norm(v64))
+function _sim_cos_fused(u::AbstractVector{T1}, v::AbstractVector{T2}) where {T1, T2}
+    @assert length(u) == length(v)
+    T = promote_type(T1, T2)
+    Acc = T <: Integer ? promote_type(T, Int64) : T
+    d = zero(Acc)
+    nu = zero(Acc)
+    nv = zero(Acc)
+    @inbounds @simd for i in eachindex(u, v)
+        ui = Acc(u[i])
+        vi = Acc(v[i])
+        d += ui * vi
+        nu += ui * ui
+        nv += vi * vi
+    end
+    Out = T <: Integer ? Float64 : T
+    return Out(d) / (sqrt(Out(nu)) * sqrt(Out(nv)))
 end
 
+sim_cos(u::AbstractVector, v::AbstractVector) = dot(u, v) / (norm(u) * norm(v))
+sim_cos(u::AbstractVector{<:Integer}, v::AbstractVector{<:Integer}) = _sim_cos_fused(u, v)
+sim_cos(u::BipolarHV, v::BipolarHV) = dot(u, v) / length(u)
+sim_cos(u::TernaryHV, v::TernaryHV) = _sim_cos_fused(u.v, v.v)
+sim_cos(u::RealHV, v::RealHV) = _sim_cos_fused(u.v, v.v)
+sim_cos(u::GradedBipolarHV, v::GradedBipolarHV) = _sim_cos_fused(u.v, v.v)
+
 sim_jacc(u::AbstractVector, v::AbstractVector) = dot(u, v) / sum(ui + vi - ui * vi for (ui, vi) in zip(u, v))
+function sim_jacc(u::BitVector, v::BitVector)
+    @assert length(u) == length(v)
+    ac, bc = u.chunks, v.chunks
+    inter = 0
+    uni = 0
+    @inbounds @simd for i in eachindex(ac, bc)
+        a = ac[i]
+        b = bc[i]
+        inter += count_ones(a & b)
+        uni += count_ones(a | b)
+    end
+    return inter / uni
+end
+sim_jacc(u::BinaryHV, v::BinaryHV) = sim_jacc(u.v, v.v)
 
 dist_hamming(u::AbstractVector, v::AbstractVector) = sum(abs(ui - vi) for (ui, vi) in zip(u, v))
+function dist_hamming(u::BitVector, v::BitVector)
+    @assert length(u) == length(v)
+    ac, bc = u.chunks, v.chunks
+    d = 0
+    @inbounds @simd for i in eachindex(ac, bc)
+        d += count_ones(ac[i] ⊻ bc[i])
+    end
+    return d
+end
+dist_hamming(u::BinaryHV, v::BinaryHV) = dist_hamming(u.v, v.v)
 
-similarity(u::BipolarHV, v::BipolarHV) = sim_cos(u, v)
-similarity(u::TernaryHV, v::TernaryHV) = sim_cos(u, v)
-similarity(u::GradedBipolarHV, v::GradedBipolarHV) = sim_cos(u, v)
-similarity(u::RealHV, v::RealHV) = sim_cos(u, v)
-similarity(u::BinaryHV, v::BinaryHV) = sim_jacc(u, v)
+similarity(u::BipolarHV, v::BipolarHV) = dot(u, v) / length(u)
+similarity(u::TernaryHV, v::TernaryHV) = _sim_cos_fused(u.v, v.v)
+similarity(u::GradedBipolarHV, v::GradedBipolarHV) = _sim_cos_fused(u.v, v.v)
+similarity(u::RealHV, v::RealHV) = _sim_cos_fused(u.v, v.v)
+similarity(u::BinaryHV, v::BinaryHV) = sim_jacc(u.v, v.v)
 similarity(u::GradedHV, v::GradedHV) = sim_jacc(u, v)
 similarity(u::FHRR, v::FHRR) = real(dot(u.v, v.v)) / length(u)
 

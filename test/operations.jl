@@ -212,6 +212,9 @@ Random.seed!(42)
         @test similarity(hv2, hv2) ≈ 1
 
         @test norm(hv1^3) ≈ sqrt(n)
+        # issue #76: real power via phase scaling matches elementwise complex power
+        @test (hv1^1.5).v ≈ hv1.v .^ 1.5
+        @test (hv1^(-2.25)).v ≈ hv1.v .^ (-2.25)
 
         # regression (TODO §1.3): perturbate used to throw a MethodError for FHRR;
         # phases must be resampled so elements stay on the unit circle

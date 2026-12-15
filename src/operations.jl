@@ -100,7 +100,7 @@ end
 # input hypervector. Pass `rng` to override the seed (e.g. reproducible draws
 # from a caller-controlled stream), or `rng = Random.default_rng()` to recover
 # the previous, non-deterministic behaviour.
-function bundle(hvr::Union{BinaryHV, BipolarHV}, hdvs, r; rng::Union{Nothing, AbstractRNG} = nothing)
+function bundle(::V, hdvs, r; rng::Union{Nothing, AbstractRNG} = nothing) where {V <: Union{BinaryHV, BipolarHV}}
     m = length(hdvs)
     for hv in hdvs
         r .+= hv.v
@@ -109,9 +109,9 @@ function bundle(hvr::Union{BinaryHV, BipolarHV}, hdvs, r; rng::Union{Nothing, Ab
         tie_rng = isnothing(rng) ? Xoshiro(hash(r)) : rng
         r .+= bitrand(tie_rng, length(r))
     end
-    hvr = similar(hvr)
-    hvr.v .= r .> m / 2
-    return hvr
+    out = BitVector(undef, length(r)) # #76: allocate BitVector directly
+    out .= r .> m / 2
+    return V(out)
 end
 
 # ternary: just add them, no normalization by default
@@ -157,7 +157,7 @@ function bundle(::FHRR, hdvs, r)
         r .+= hv.v
     end
     r ./= abs.(r)
-    return FHRR(r)
+    return _fhrr_unchecked(r)
 end
 
 """
@@ -231,7 +231,7 @@ Base.bind(hv1::TernaryHV, hv2::TernaryHV) = (v = hv1.v .* hv2.v; TernaryHV{eltyp
 Base.bind(hv1::RealHV, hv2::RealHV) = RealHV(hv1.v .* hv2.v, hv1.distr)
 Base.bind(hv1::GradedHV, hv2::GradedHV) = GradedHV(fuzzy_xor.(hv1.v, hv2.v), hv1.distr)
 Base.bind(hv1::GradedBipolarHV, hv2::GradedBipolarHV) = GradedBipolarHV(fuzzy_xor_bipol.(hv1.v, hv2.v), hv1.distr)
-Base.bind(hv1::FHRR, hv2::FHRR) = FHRR(hv1.v .* hv2.v)
+Base.bind(hv1::FHRR, hv2::FHRR) = _fhrr_unchecked(hv1.v .* hv2.v)
 Base.:*(hv1::HV, hv2::HV) where {HV <: AbstractHV} = bind(hv1, hv2)
 Base.bind(hvs::AbstractVector{HV}) where {HV <: AbstractHV} = prod(hvs)
 
@@ -259,7 +259,7 @@ division.
 [`bind`](@ref), [`bundle`](@ref), [`similarity`](@ref)
 """
 unbind(hv1::HV, hv2::HV) where {HV <: AbstractHV} = bind(hv1, hv2)
-unbind(hv1::FHRR, hv2::FHRR) = FHRR(hv1.v ./ hv2.v)
+unbind(hv1::FHRR, hv2::FHRR) = _fhrr_unchecked(hv1.v .* conj.(hv2.v))
 unbind(::RealHV, ::RealHV) = throw(
     ArgumentError(
         "real-valued MAP binding is not exactly invertible; recover bound " *
@@ -291,11 +291,12 @@ Permutes hypervector in-place by a specified number of shifts.
 
 This operations is used to assign an order to hypervectors.
 """
-function shift(hv::AbstractHV, k = 1)
-    r = similar(hv)
-    r.v .= circshift(hv.v, k)
-    return r
-end
+shift(hv::AbstractHV, k = 1) = shift!(copy(hv), k)
+shift(hv::TernaryHV{T}, k = 1) where {T} = TernaryHV{T}(circshift(hv.v, k))
+shift(hv::RealHV, k = 1) = RealHV(circshift(hv.v, k), hv.distr)
+shift(hv::GradedHV, k = 1) = GradedHV(circshift(hv.v, k), hv.distr)
+shift(hv::GradedBipolarHV, k = 1) = GradedBipolarHV(circshift(hv.v, k), hv.distr)
+shift(hv::FHRR, k = 1) = _fhrr_unchecked(circshift(hv.v, k))
 
 function shift!(hv::V, k = 1) where {V <: Union{BinaryHV, BipolarHV}}
     v = similar(hv.v)  # empty bitvector
@@ -423,12 +424,12 @@ end
 # phase at the selected positions instead of drawing from `eldist` (which would
 # produce invalid, non-unit-modulus elements).
 function perturbate!(::Type{HVByteVec}, hv::FHRR{Complex{R}}, I::AbstractVector{<:Integer}; rng::AbstractRNG = Random.default_rng()) where {R}
-    hv.v[I] .= exp.(2π * im .* rand(rng, R, length(I)))
+    hv.v[I] .= cis.(R(2π) .* rand(rng, R, length(I)))
     return hv
 end
 
 function perturbate!(::Type{HVByteVec}, hv::FHRR{Complex{R}}, M::BitVector; rng::AbstractRNG = Random.default_rng()) where {R}
-    hv.v[M] .= exp.(2π * im .* rand(rng, R, sum(M)))
+    hv.v[M] .= cis.(R(2π) .* rand(rng, R, sum(M)))
     return hv
 end
 
@@ -513,4 +514,5 @@ perturbate(hv::AbstractHV, args...; rng::AbstractRNG = Random.default_rng(), kwa
 
 # OTHER
 # -----
+Base.:^(hv::FHRR, x::Real) = _fhrr_unchecked(cis.(real(eltype(hv))(x) .* atan.(imag.(hv.v), real.(hv.v))))
 Base.:^(hv::FHRR, x::Number) = FHRR(hv.v .^ x)

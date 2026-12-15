@@ -281,6 +281,12 @@ using Distributions
         @test norm(hdv) ≈ norm(hdv.v)
         normalize!(hdv)
         @test RealHV(s) == RealHV(; seed = hash_s)
+
+        # issue #76: single-pass normalize! keeps Float32 in Float32 and matches std scaling
+        r32 = RealHV(Float32[1.0, -2.0, 3.0, -4.0, 5.0, -6.0], Normal(0, 2))
+        normalize!(r32)
+        @test r32 isa RealHV{Float32}
+        @test isapprox(std(r32.v), 2.0f0; rtol = 1.0f-5)
     end
 
     @testset "FHRR" begin
@@ -291,5 +297,17 @@ using Distributions
         @test sum(hdv) ≈ sum(hdv.v)
         @test norm(hdv) ≈ norm(hdv.v)
         @test FHRR(s) == FHRR(; seed = hash_s)
+
+        # issue #76: FHRR(; T = Float32) stays ComplexF32 through construction and operations
+        f32 = FHRR(; D = n, T = Float32, seed = 7)
+        @test f32 isa FHRR{ComplexF32}
+        @test all(z -> isapprox(abs(z), 1.0f0; atol = 1.0f-5), f32.v)
+        @test similar(f32) isa FHRR{ComplexF32}
+        @test copy(f32) isa FHRR{ComplexF32}
+        @test shift(f32, 3) isa FHRR{ComplexF32}
+        @test bind(f32, f32) isa FHRR{ComplexF32}
+        @test unbind(f32, f32) isa FHRR{ComplexF32}
+        @test (f32^1.5) isa FHRR{ComplexF32}
+        @test perturbate(f32, 5) isa FHRR{ComplexF32}
     end
 end
