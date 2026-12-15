@@ -280,31 +280,37 @@ Base.:/(hv1::HV, hv2::HV) where {HV <: AbstractHV} = unbind(hv1, hv2)
 Permutes hypervector in-place by a specified number of shifts.
 
 This operations is used to assign an order to hypervectors.
+
+## Extended help
+
+- For `k == 0`, this is no-op; it returns the input hypervector as is.
 """
-shift!(hv::AbstractHV, k = 1) = (circshift!(hv.v, k); hv)
+shift!(hv::AbstractHV, k = 1) = (iszero(k) || circshift!(hv.v, k); hv)
 
 
 """
     shift(hv::AbstractHV, k::Int)
 
-Permutes hypervector in-place by a specified number of shifts.
+Permutes hypervector by a specified number of shifts. 
 
 This operations is used to assign an order to hypervectors.
 """
-shift(hv::AbstractHV, k = 1) = shift!(copy(hv), k)
-shift(hv::TernaryHV{T}, k = 1) where {T} = TernaryHV{T}(circshift(hv.v, k))
-shift(hv::RealHV, k = 1) = RealHV(circshift(hv.v, k), hv.distr)
-shift(hv::GradedHV, k = 1) = GradedHV(circshift(hv.v, k), hv.distr)
-shift(hv::GradedBipolarHV, k = 1) = GradedBipolarHV(circshift(hv.v, k), hv.distr)
-shift(hv::FHRR, k = 1) = _fhrr_unchecked(circshift(hv.v, k))
+shift(hv::AbstractHV, k = 1) = iszero(k) ? hv : shift!(copy(hv), k)
+shift(hv::TernaryHV{T}, k = 1) where {T} = iszero(k) ? hv : TernaryHV{T}(circshift(hv.v, k))
+shift(hv::RealHV, k = 1) = iszero(k) ? hv : RealHV(circshift(hv.v, k), hv.distr)
+shift(hv::GradedHV, k = 1) = iszero(k) ? hv : GradedHV(circshift(hv.v, k), hv.distr)
+shift(hv::GradedBipolarHV, k = 1) = iszero(k) ? hv : GradedBipolarHV(circshift(hv.v, k), hv.distr)
+shift(hv::FHRR, k = 1) = iszero(k) ? hv : _fhrr_unchecked(circshift(hv.v, k))
 
 function shift!(hv::V, k = 1) where {V <: Union{BinaryHV, BipolarHV}}
+    iszero(k) && return hv
     v = similar(hv.v)  # empty bitvector
     hv.v .= circshift!(v, hv.v, k)
     return hv
 end
 
 function shift(hv::V, k = 1) where {V <: Union{BinaryHV, BipolarHV}}
+    iszero(k) && return hv
     v = similar(hv.v)  # empty bitvector
     return V(circshift!(v, hv.v, k))
 end

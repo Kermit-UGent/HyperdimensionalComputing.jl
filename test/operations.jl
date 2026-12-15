@@ -135,6 +135,13 @@ Random.seed!(42)
         for HV in [BinaryHV, BipolarHV, TernaryHV, RealHV, GradedHV, GradedBipolarHV, FHRR]
             hv = HV(; D = 20)
             @test shift!(hv, 3) === hv
+            # issue #73: k == 0 returns hv without shifting or allocating
+            @test shift(hv, 0) === hv
+            @test shift!(hv, 0) === hv
+            alloc_shift0(x) = (shift(x, 0); @allocated shift(x, 0))
+            alloc_shift0!(x) = (shift!(x, 0); @allocated shift!(x, 0))
+            @test alloc_shift0(hv) == 0
+            @test alloc_shift0!(hv) == 0
             @test ρ!(hv) === hv
             @test normalize!(hv) === hv
             # every perturbate! argument form: count, fraction, mask, indices
