@@ -323,7 +323,7 @@ Base.getindex(hv::BipolarHV, i::Integer) = hv.v[i] ? -1 : 1
 Base.getindex(hv::BipolarHV, I::AbstractVector) = ifelse.(hv.v[I], -1, 1)
 Base.sum(hv::BipolarHV) = length(hv.v) - 2sum(hv.v)
 LinearAlgebra.norm(hv::BipolarHV) = sqrt(length(hv))
-empty_vector(hv::BipolarHV) = zeros(Int, length(hv))
+empty_vector(hv::BipolarHV) = zeros(Int32, length(hv))
 eldist(::Type{BipolarHV}) = 2Bernoulli(0.5) - 1
 
 
@@ -537,7 +537,7 @@ function BinaryHV(v::AbstractVector{<:Real})
 end
 
 # Helpers
-empty_vector(hv::BinaryHV) = zeros(Int, length(hv))
+empty_vector(hv::BinaryHV) = zeros(Int32, length(hv))
 eldist(::Type{BinaryHV}) = Bernoulli(0.5)
 
 
@@ -627,8 +627,24 @@ end
 # Helpers
 Base.copy(hv::RealHV) = RealHV(copy(hv.v), hv.distr)
 Base.similar(hv::RealHV) = RealHV(; D = length(hv), distr = hv.distr)
-function normalize!(hv::RealHV)
-    hv.v .*= std(hv.distr) / std(hv.v)
+function normalize!(hv::RealHV{T}) where {T}
+    v = hv.v
+    n = length(v)
+    F = float(T)
+    s = zero(F)
+    s2 = zero(F)
+    @inbounds @simd for i in eachindex(v)
+        x = F(v[i])
+        s += x
+        s2 += x * x
+    end
+    μ = s / F(n)
+    σ = sqrt(max(zero(F), (s2 - F(n) * μ * μ) / F(n - 1)))
+    target_std = convert(F, std(hv.distr))::F
+    scale = target_std / σ
+    @inbounds @simd for i in eachindex(v)
+        v[i] *= scale
+    end
     return hv
 end
 eldist(::Type{<:RealHV}) = Normal()
@@ -877,7 +893,11 @@ struct FHRR{T <: Complex} <: AbstractHV{T}
         )
         return new{T}(v)
     end
+    # PERF: Internal unchecked constructor for operations that preserve unit modulus (Issue #76)
+    FHRR{T}(::Val{:unchecked}, v::Vector{T}) where {T <: Complex} = new{T}(v)
 end
+
+_fhrr_unchecked(v::Vector{T}) where {T <: Complex} = FHRR{T}(Val(:unchecked), v)
 
 FHRR(v::AbstractVector{T}) where {T <: Complex} = FHRR{T}(convert(Vector{T}, v))
 
@@ -888,10 +908,11 @@ function FHRR(;
         rng::AbstractRNG = Random.default_rng()
     )
     rng_instance = isnothing(seed) ? rng : Xoshiro(seed)
-    return FHRR(exp.(2π * im .* rand(rng_instance, T, D)))
+    return _fhrr_unchecked(cis.(T(2π) .* rand(rng_instance, T, D)))
 end
 
-Base.similar(hv::FHRR{<:Complex{R}}) where {R} = FHRR(exp.(2π * im .* rand(R, length(hv))))
+Base.copy(hv::FHRR) = _fhrr_unchecked(copy(hv.v))
+Base.similar(hv::FHRR{<:Complex{R}}) where {R} = _fhrr_unchecked(cis.(R(2π) .* rand(R, length(hv))))
 
 """
     normalize!(hv::FHRR)

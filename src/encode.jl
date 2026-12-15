@@ -229,7 +229,7 @@ by the encoded value) and [`RandomProjection`](@ref)'s FHRR nonlinearity
 (`z = R * x`, random Fourier features). Internal — both encoders must route
 FHRR phase encoding through this one function.
 """
-phase_encode(z::AbstractVector{<:Real}, β::Real = 1.0) = FHRR(cis.(β .* z))
+phase_encode(z::AbstractVector{<:Real}, β::Real = 1.0) = _fhrr_unchecked(cis.(β .* z))
 
 """
     LevelEncoder{HV} <: AbstractEncoder{HV}

@@ -135,6 +135,13 @@ Random.seed!(42)
         for HV in [BinaryHV, BipolarHV, TernaryHV, RealHV, GradedHV, GradedBipolarHV, FHRR]
             hv = HV(; D = 20)
             @test shift!(hv, 3) === hv
+            # issue #73: k == 0 returns hv without shifting or allocating
+            @test shift(hv, 0) === hv
+            @test shift!(hv, 0) === hv
+            alloc_shift0(x) = (shift(x, 0); @allocated shift(x, 0))
+            alloc_shift0!(x) = (shift!(x, 0); @allocated shift!(x, 0))
+            @test alloc_shift0(hv) == 0
+            @test alloc_shift0!(hv) == 0
             @test ρ!(hv) === hv
             @test normalize!(hv) === hv
             # every perturbate! argument form: count, fraction, mask, indices
@@ -212,6 +219,9 @@ Random.seed!(42)
         @test similarity(hv2, hv2) ≈ 1
 
         @test norm(hv1^3) ≈ sqrt(n)
+        # issue #76: real power via phase scaling matches elementwise complex power
+        @test (hv1^1.5).v ≈ hv1.v .^ 1.5
+        @test (hv1^(-2.25)).v ≈ hv1.v .^ (-2.25)
 
         # regression (TODO §1.3): perturbate used to throw a MethodError for FHRR;
         # phases must be resampled so elements stay on the unit circle
