@@ -6,6 +6,7 @@ include("operations.jl")
 include("encoding.jl")
 include("inference.jl")
 include("representations.jl")
+include("qa.jl")
 
 # The rich-display tests load UnicodePlots, which cannot be unloaded again,
 # while the plain-display tests above require the extension to be absent —
