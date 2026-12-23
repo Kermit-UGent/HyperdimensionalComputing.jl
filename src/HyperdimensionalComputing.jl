@@ -1,9 +1,9 @@
 module HyperdimensionalComputing
 
-using Random
-using Distributions
-import LinearAlgebra
-import LinearAlgebra: norm, dot
+using Random: Random, AbstractRNG, Xoshiro, bitrand, shuffle!
+using Distributions: Bernoulli, Beta, Binomial, Distribution, Normal, cdf
+using Statistics: mean, quantile, std
+using LinearAlgebra: LinearAlgebra, dot, norm
 
 include("types.jl")
 export AbstractHV,
