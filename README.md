@@ -19,32 +19,35 @@ algebraic operations.
 
 HyperdimensionalComputing.jl provides:
 
-- seven hypervector types (`BinaryHV`, `BipolarHV`, `TernaryHV`, `RealHV`,
-  `GradedHV`, `GradedBipolarHV`, `FHRR`) behind a shared `AbstractHV`
-  interface;
-- core VSA operations (`bundle` / `+`, `bind` / `*`, `unbind` / `/`,
-  `shift` / `ρ`, `perturbate`) and structural combinators (`multiset`,
-  `multibind`, `bundlesequence`, `bindsequence`, `hashtable`, `crossproduct`,
-  `ngrams`, `graph`);
-- token, sequence (`KMer`, `NGram`, `Sequence`, `BagOfSymbols`), and stateful
-  numeric/feature encoders (`LevelEncoder`, `RandomProjection`), along with
-  `similarity` metrics and `nearest_neighbor` lookup.
+- seven hypervector types behind a shared `AbstractHV` interface;
+- core VSA primitives and structural combinators and extensible stateful encoders;
+- inference-time functions, such as `similarity` metrics and `nearest_neighbor` lookup.
 
 The package is under active development; expect breaking changes.
 
 ## Installation
 
-HyperdimensionalComputing.jl is not yet registered. From the Julia REPL:
+From the Julia REPL:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/Kermit-UGent/HyperdimensionalComputing.jl", rev="main")
+Pkg.add("HyperdimensionalComputing")
 ```
 
 ## Documentation
 
-See the [documentation](https://KERMIT-UGent.github.io/HyperdimensionalComputing.jl/dev)
-for tutorials, examples, and the API reference.
+See the [documentation](https://KERMIT-UGent.github.io/HyperdimensionalComputing.jl/stable)
+for tutorials, examples, and the API reference, or follow the standalone
+[HDC tutorial](https://github.com/Kermit-UGent/HDC_tutorial).
+
+## Citing
+
+If you use this package in research, please cite:
+
+> Stock, M., Van Criekinge, W., Boeckaerts, D., Taelman, S., Van Haeverbeke, M., Dewulf, P.,
+> De Baets, B. (2024). Hyperdimensional computing: A fast, robust, and interpretable paradigm for
+> biological data. *PLOS Computational Biology* 20(9), e1012426.
+> [doi:10.1371/journal.pcbi.1012426](https://doi.org/10.1371/journal.pcbi.1012426)
 
 ## License
 
