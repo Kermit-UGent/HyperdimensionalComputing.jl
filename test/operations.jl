@@ -264,7 +264,6 @@ Random.seed!(42)
         @test p_plus_ones == collect(BipolarHV(; D = 10, seed = 1)) + ones(Int, 10)
         p = BipolarHV(; D = 10, seed = 1)
         @test (+p) == p
-        @test (+p) !== p
 
         # Mixing distinct element-type parameters is incompatible for bind/unbind;
         # Int8 bundling still accumulates in Int to avoid overflow

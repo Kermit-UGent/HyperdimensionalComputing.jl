@@ -206,51 +206,10 @@ binding and shift operations.
 
 - [`bundlesequence`](@ref): Bundle-sequence encoding, bundling-variant of this encoder
 """
-function _bind_inplace!(acc::BitVector, src::BitVector, ::Type{<:Union{BinaryHV, BipolarHV}})
-    acc .⊻= src
-    return acc
-end
-function _bind_inplace!(acc::Vector, src::Vector, ::Type{<:Union{TernaryHV, RealHV, FHRR}})
-    acc .*= src
-    return acc
-end
-function _bind_inplace!(acc::Vector, src::Vector, ::Type{<:GradedHV})
-    acc .= fuzzy_xor.(acc, src)
-    return acc
-end
-function _bind_inplace!(acc::Vector, src::Vector, ::Type{<:GradedBipolarHV})
-    acc .= fuzzy_xor_bipol.(acc, src)
-    return acc
-end
-
-_wrap_bind_acc(acc, hv::HV) where {HV <: Union{BinaryHV, BipolarHV}} = HV(acc)
-_wrap_bind_acc(acc, ::TernaryHV) = TernaryHV{eltype(acc)}(acc)
-_wrap_bind_acc(acc, hv::RealHV) = RealHV(acc, hv.distr)
-_wrap_bind_acc(acc, hv::GradedHV) = GradedHV(acc, hv.distr)
-_wrap_bind_acc(acc, hv::GradedBipolarHV) = GradedBipolarHV(acc, hv.distr)
-_wrap_bind_acc(acc, ::FHRR) = _fhrr_unchecked(acc)
-
-function _bindsequence_with_scratch(vs::AbstractVector{<:AbstractHV}, scratch)
-    hv1 = first(vs)
-    HV = typeof(hv1)
-    acc = copy(hv1.v)
-    k = 0
-    for hv in vs
-        if k > 0
-            circshift!(scratch, hv.v, k)
-            _bind_inplace!(acc, scratch, HV)
-        end
-        k += 1
-    end
-    return _wrap_bind_acc(acc, hv1)
-end
-
 function bindsequence(vs::AbstractVector{<:AbstractHV})
     isempty(vs) && throw(ArgumentError("sequence must be non-empty"))
     length(vs) == 1 && return copy(first(vs))
-    hv1 = first(vs)
-    scratch = similar(hv1.v)
-    return _bindsequence_with_scratch(vs, scratch)
+    return mapreduce(((i, hv),) -> shift(hv, i - 1), bind, enumerate(vs))
 end
 
 """
@@ -420,12 +379,9 @@ function ngrams(vs::AbstractVector{<:AbstractHV}, n::Int = 3)
     l = length(vs)
     1 ≤ n ≤ l || throw(ArgumentError("`n` must satisfy 1 ≤ n ≤ $l, got $n"))
     n == 1 && return multiset(vs)
-    scratch = similar(first(vs).v)
     lo = firstindex(vs)
     hi = lastindex(vs) - n + 1
-    return bundle(
-        _bindsequence_with_scratch(@view(vs[f:(f + n - 1)]), scratch) for f in lo:hi
-    )
+    return bundle(bindsequence(@view(vs[f:(f + n - 1)])) for f in lo:hi)
 end
 
 """

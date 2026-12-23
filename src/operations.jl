@@ -154,6 +154,7 @@ function bundle(hdvs; kwargs...)
     return bundle(hv, hdvs, r; kwargs...)
 end
 
+Base.:+(u::AbstractHV) = copy(u)
 Base.:+(u::HV, v::HV, vs::HV...) where {HV <: AbstractHV} = bundle((u, v, vs...))
 
 # `sum` on a collection of hypervectors means bundling them, all at once. Without this
