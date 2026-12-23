@@ -1,10 +1,11 @@
-const n = 100
-const s = :test
-const hash_s = hash(s)
-
-using Distributions
+using Distributions: Beta, Normal
+using Statistics: std
+using Test
 
 @testset "types" begin
+    n = 100
+    s = :test
+    hash_s = hash(s)
     # `encode(HV, x)` is the canonical token path; `HV(x)` is shorthand for
     # non-Number tokens, and Number arguments throw (irreducibly ambiguous
     # with the dimensionality).
@@ -137,7 +138,10 @@ using Distributions
         @test hdv[2] isa Int
         @test all(-1 .≤ hdv .≤ 1)
         @test hdv == BipolarHV(hdv.v)
-        @test similar(hdv) isa BipolarHV
+        @test similar(hdv) isa Vector{Int}
+        @test length(similar(hdv)) == n
+        @test reverse(hdv) == reverse(collect(hdv))
+        @test Base.IndexStyle(typeof(hdv)) === IndexLinear()
         @test sum(hdv) == sum(vi for vi in hdv)
         @test BipolarHV(s) == BipolarHV(; seed = hash_s)
         # strict ±1 data; Bool vectors are raw stored bits (true ↦ -1)
@@ -162,9 +166,9 @@ using Distributions
         @test BipolarHV(collect(x)) == x
 
         # the summary header counts actual element values
-        s = summary(x)
-        @test occursin("$(count(==(1), collect(x))) positives", s)
-        @test occursin("$(count(==(-1), collect(x))) negatives", s)
+        hdr = summary(x)
+        @test occursin("$(count(==(1), collect(x))) positives", hdr)
+        @test occursin("$(count(==(-1), collect(x))) negatives", hdr)
     end
 
     # Sharp edges of the `false ↦ +1 / true ↦ -1` storage convention. These
@@ -202,7 +206,9 @@ using Distributions
         @test eltype(hdv) <: Bool
         @test hdv[2] isa Bool
         @test hdv == BinaryHV(hdv.v)
-        @test similar(hdv) isa BinaryHV
+        @test similar(hdv) isa Vector{Bool}
+        @test reverse(hdv) == reverse(collect(hdv))
+        @test Base.IndexStyle(typeof(hdv)) === IndexLinear()
         @test sum(hdv) ≈ sum(hdv.v)
         @test BinaryHV(s) == BinaryHV(; seed = hash_s)
     end
@@ -214,7 +220,9 @@ using Distributions
         @test eltype(hdv) <: Int
         @test hdv[2] isa Int
         @test hdv == TernaryHV(hdv.v)
-        @test similar(hdv) isa TernaryHV
+        @test similar(hdv) isa Vector{Int}
+        @test reverse(hdv) == reverse(collect(hdv))
+        @test Base.IndexStyle(typeof(hdv)) === IndexLinear()
         @test sum(hdv) ≈ sum(hdv.v)
         @test TernaryHV(s) == TernaryHV(; seed = hash_s)
         for T in [Int8, Int16, Int32, Int64, Int]
@@ -224,7 +232,7 @@ using Distributions
             @test shift(TernaryHV{T}()) isa TernaryHV{T}
             @test normalize(TernaryHV{T}()) isa TernaryHV{T}
             @test copy(TernaryHV{T}()) isa TernaryHV{T}
-            @test similar(TernaryHV{T}()) isa TernaryHV{T}
+            @test similar(TernaryHV{T}()) isa Vector{T}
         end
     end
 
@@ -236,12 +244,16 @@ using Distributions
         @test hdv[2] isa Real
         @test all(-1 .≤ hdv.v .≤ 1)
         @test hdv == GradedBipolarHV(hdv.v)
-        @test similar(hdv) isa GradedBipolarHV
+        @test similar(hdv) isa Vector{Float64}
+        @test reverse(hdv) == reverse(collect(hdv))
+        @test isconcretetype(fieldtype(typeof(hdv), :distr))
+        @test (@inferred shift(hdv, 3)) isa typeof(hdv)
         @test sum(hdv) ≈ sum(hdv.v)
         #@test eltype(GradedBipolarHV(Float32, n)) <: Float32
         @test GradedBipolarHV(s) == GradedBipolarHV(; seed = hash_s)
 
         @test GradedBipolarHV(; D = n, distr = 2Beta(10, 2) - 1) isa GradedBipolarHV
+        @test_throws ArgumentError GradedBipolarHV(; D = n, distr = Normal())
 
         # out-of-range data is rejected, not clamped
         @test_throws ArgumentError GradedBipolarHV([0.1, 1.12, -0.2, -3.0])
@@ -256,12 +268,16 @@ using Distributions
         @test hdv[2] isa Real
         @test all(0 .≤ hdv.v .≤ 1)
         @test hdv == GradedHV(hdv.v)
-        @test similar(hdv) isa GradedHV
+        @test similar(hdv) isa Vector{Float64}
+        @test reverse(hdv) == reverse(collect(hdv))
+        @test isconcretetype(fieldtype(typeof(hdv), :distr))
+        @test (@inferred shift(hdv, 3)) isa typeof(hdv)
         @test sum(hdv) ≈ sum(hdv.v)
         #@test eltype(GradedHV(Float32, n)) <: Float32
         @test GradedHV(s) == GradedHV(; seed = hash_s)
 
         @test GradedHV(; D = n, distr = Beta(10, 2)) isa GradedHV
+        @test_throws ArgumentError GradedHV(; D = n, distr = Normal())
 
         # out-of-range data is rejected, not clamped
         @test_throws ArgumentError GradedHV([0.1, 1.12, -0.2, -3.0])
@@ -275,12 +291,21 @@ using Distributions
         @test hdv[2] isa Real
 
         @test hdv == RealHV(hdv.v)
-        @test similar(hdv) isa RealHV
+        @test similar(hdv) isa Vector{Float64}
+        @test reverse(hdv) == reverse(collect(hdv))
+        @test isconcretetype(fieldtype(typeof(hdv), :distr))
+        @test (@inferred shift(hdv, 3)) isa typeof(hdv)
         @test sum(hdv) ≈ sum(hdv.v)
         #@test eltype(RealHV(Float32, n)) <: Float32
         @test norm(hdv) ≈ norm(hdv.v)
         normalize!(hdv)
         @test RealHV(s) == RealHV(; seed = hash_s)
+
+        # issue #76: single-pass normalize! keeps Float32 in Float32 and matches std scaling
+        r32 = RealHV(Float32[1.0, -2.0, 3.0, -4.0, 5.0, -6.0], Normal(0, 2))
+        normalize!(r32)
+        @test r32 isa RealHV{Float32}
+        @test isapprox(std(r32.v), 2.0f0; rtol = 1.0f-5)
     end
 
     @testset "FHRR" begin
@@ -291,5 +316,18 @@ using Distributions
         @test sum(hdv) ≈ sum(hdv.v)
         @test norm(hdv) ≈ norm(hdv.v)
         @test FHRR(s) == FHRR(; seed = hash_s)
+
+        # issue #76: FHRR(; T = Float32) stays ComplexF32 through construction and operations
+        f32 = FHRR(; D = n, T = Float32, seed = 7)
+        @test f32 isa FHRR{ComplexF32}
+        @test all(z -> isapprox(abs(z), 1.0f0; atol = 1.0f-5), f32.v)
+        @test similar(f32) isa Vector{ComplexF32}
+        @test reverse(f32) == reverse(collect(f32))
+        @test copy(f32) isa FHRR{ComplexF32}
+        @test shift(f32, 3) isa FHRR{ComplexF32}
+        @test bind(f32, f32) isa FHRR{ComplexF32}
+        @test unbind(f32, f32) isa FHRR{ComplexF32}
+        @test (f32^1.5) isa FHRR{ComplexF32}
+        @test perturbate(f32, 5) isa FHRR{ComplexF32}
     end
 end

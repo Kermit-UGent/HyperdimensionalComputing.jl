@@ -10,9 +10,9 @@ signature in both places would be method overwriting, which is forbidden during
 precompilation.
 =#
 
-using UnicodePlots
-using HyperdimensionalComputing
-using HyperdimensionalComputing: AbstractHV
+using UnicodePlots: barplot, heatmap, histogram
+using HyperdimensionalComputing:
+    AbstractHV, BinaryHV, BipolarHV, FHRR, TernaryHV
 import HyperdimensionalComputing: unicodeheatmap, unicodehistogram
 
 # Values used for plotting: the element values, or the phases for FHRR.

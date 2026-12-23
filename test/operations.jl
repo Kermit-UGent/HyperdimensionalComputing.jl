@@ -135,6 +135,13 @@ Random.seed!(42)
         for HV in [BinaryHV, BipolarHV, TernaryHV, RealHV, GradedHV, GradedBipolarHV, FHRR]
             hv = HV(; D = 20)
             @test shift!(hv, 3) === hv
+            # issue #73: k == 0 returns hv without shifting or allocating
+            @test shift(hv, 0) === hv
+            @test shift!(hv, 0) === hv
+            alloc_shift0(x) = (shift(x, 0); @allocated shift(x, 0))
+            alloc_shift0!(x) = (shift!(x, 0); @allocated shift!(x, 0))
+            @test alloc_shift0(hv) == 0
+            @test alloc_shift0!(hv) == 0
             @test ρ!(hv) === hv
             @test normalize!(hv) === hv
             # every perturbate! argument form: count, fraction, mask, indices
@@ -198,6 +205,7 @@ Random.seed!(42)
     end
 
     @testset "FHRR" begin
+        n = 100
         hv1 = FHRR(; D = n)
         hv2 = FHRR(; D = n)
 
@@ -212,6 +220,9 @@ Random.seed!(42)
         @test similarity(hv2, hv2) ≈ 1
 
         @test norm(hv1^3) ≈ sqrt(n)
+        # issue #76: real power via phase scaling matches elementwise complex power
+        @test (hv1^1.5).v ≈ hv1.v .^ 1.5
+        @test (hv1^(-2.25)).v ≈ hv1.v .^ (-2.25)
 
         # regression (TODO §1.3): perturbate used to throw a MethodError for FHRR;
         # phases must be resampled so elements stay on the unit circle
@@ -234,6 +245,54 @@ Random.seed!(42)
         # the perturbation ladder (LevelEncoder with an explicit level count)
         # works for FHRR thanks to the phase-resampling methods above
         @test LevelEncoder(FHRR, (0, 1), 5; D = 100).levels isa Vector{<:FHRR}
+
+        # issue #75: exact phasor cancellation in bundle and normalize! must not yield NaN
+        f_pos = FHRR([1.0 + 0.0im, 1.0 + 0.0im, 0.0 + 1.0im])
+        f_neg = FHRR([-1.0 + 0.0im, 1.0 + 0.0im, 0.0 - 1.0im])
+        f_sum = bundle([f_pos, f_neg])
+        @test f_sum isa FHRR
+        @test all(z -> isfinite(z) && abs(z) ≈ 1, f_sum.v)
+    end
+
+    @testset "issue #75 operation edge cases" begin
+        # Tightened Base.:+ falls back to AbstractArray elementwise + for cross-type / plain arrays
+        b_plus_p = BinaryHV(; D = 10, seed = 1) + BipolarHV(; D = 10, seed = 2)
+        @test b_plus_p isa Vector{Int}
+        @test b_plus_p == collect(BinaryHV(; D = 10, seed = 1)) + collect(BipolarHV(; D = 10, seed = 2))
+        p_plus_ones = BipolarHV(; D = 10, seed = 1) + ones(Int, 10)
+        @test p_plus_ones isa Vector{Int}
+        @test p_plus_ones == collect(BipolarHV(; D = 10, seed = 1)) + ones(Int, 10)
+        p = BipolarHV(; D = 10, seed = 1)
+        @test (+p) == p
+
+        # Mixing distinct types or element-type parameters is incompatible across
+        # bind, unbind, and bundle; Int8 bundling still accumulates in Int to avoid overflow
+        t8 = TernaryHV{Int8}(Int8[1, -1, 1, -1])
+        t64 = TernaryHV{Int64}([1, 1, -1, -1])
+        @test_throws MethodError t8 * t64
+        @test_throws MethodError bind(t8, t64)
+        @test_throws MethodError unbind(t8, t64)
+        @test_throws ArgumentError bundle(AbstractHV[t8, t64])
+        @test_throws ArgumentError bundle(AbstractHV[BinaryHV(; D = 4), BipolarHV(; D = 4)])
+        @test_throws MethodError bind(FHRR(; D = 4, T = Float32), FHRR(; D = 4, T = Float64))
+        @test_throws MethodError unbind(FHRR(; D = 4, T = Float32), FHRR(; D = 4, T = Float64))
+        @test_throws ArgumentError bundle(AbstractHV[FHRR(; D = 4, T = Float32), FHRR(; D = 4, T = Float64)])
+        many_t8 = [TernaryHV{Int8}(ones(Int8, 4)) for _ in 1:200]
+        @test collect(bundle(many_t8)) == [200, 200, 200, 200]
+        @test bundle(many_t8; normalize = true) isa TernaryHV{Int8}
+        @test collect(bundle(many_t8; normalize = true)) == Int8[1, 1, 1, 1]
+
+        # bind accepts tuples and heterogeneous Vector{AbstractHV}
+        b1, b2 = BinaryHV(; D = 16, seed = 1), BinaryHV(; D = 16, seed = 2)
+        @test bind((b1, b2)) == bind(b1, b2)
+        @test bind(AbstractHV[b1, b2]) == bind(b1, b2)
+
+        # isapprox on constant vectors does not throw DomainError; length mismatch throws DimensionMismatch
+        c = TernaryHV(ones(Int, 20))
+        @test !(c ≈ c)
+        @test_throws DimensionMismatch BinaryHV(; D = 10) ≈ BinaryHV(; D = 20)
+        @test_throws DimensionMismatch TernaryHV(; D = 10) ≈ TernaryHV(; D = 20)
+        @test_throws DomainError perturbate(b1, 1.5)
     end
 
 end
