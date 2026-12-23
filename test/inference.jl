@@ -107,11 +107,34 @@ using Test
     end
 
     @testset "Similarity matrix" begin
-        levels = LevelEncoder(RealHV, (0, 1), 10; D = 100).levels
-        M = similarity(levels)
-        @test M isa Matrix
-        @test size(M) == (10, 10)
-        @test M ≈ M'
+        for HV in (BinaryHV, BipolarHV, TernaryHV, RealHV, GradedHV, GradedBipolarHV, FHRR)
+            hvs = [HV(; D = 100, seed = i) for i in 1:8]
+            M = similarity(hvs)
+            @test M isa Matrix{Float64}
+            @test size(M) == (8, 8)
+            @test M ≈ M'
+            ref = [similarity(u, v) for u in hvs, v in hvs]
+            @test M ≈ ref
+            # OffsetVector works across both bit-chunk and BLAS paths
+            @test similarity(OffsetVector(hvs, -3:4)) ≈ M
+            # Explicit method kwarg bypasses default BLAS path
+            M_ham = similarity(hvs; method = :hamming)
+            @test M_ham ≈ [similarity(u, v; method = :hamming) for u in hvs, v in hvs]
+        end
+
+        # Issue #80: empty collections, zero-vector edge cases, length and type checks
+        @test size(similarity(TernaryHV{Int}[])) == (0, 0)
+        @test size(similarity(GradedHV[])) == (0, 0)
+        @test size(similarity(FHRR{ComplexF64}[])) == (0, 0)
+
+        z1 = TernaryHV(zeros(Int, 10))
+        z2 = TernaryHV(zeros(Int, 10))
+        nz = TernaryHV(ones(Int, 10))
+        S_zero = similarity([z1, z2, nz])
+        @test S_zero == [1.0 1.0 0.0; 1.0 1.0 0.0; 0.0 0.0 1.0]
+
+        @test_throws DimensionMismatch similarity([TernaryHV(; D = 10), TernaryHV(; D = 20)])
+        @test_throws ArgumentError similarity(TernaryHV[TernaryHV{Int8}(Int8[1, -1]), TernaryHV{Int64}([1, -1])])
     end
 
     @testset "NN" begin

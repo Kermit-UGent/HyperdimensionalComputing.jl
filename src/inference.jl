@@ -173,18 +173,158 @@ function similarity(u::AbstractVector, v::AbstractVector; method::Symbol)
     end
 end
 
+function _similarity_matrix(hvs::AbstractVector{<:AbstractHV})
+    n = length(hvs)
+    S = zeros(n, n)
+    off = firstindex(hvs) - 1
+    for i in 1:n, j in i:n
+        S[i, j] = S[j, i] = similarity(hvs[off + i], hvs[off + j])
+    end
+    return S
+end
+
+# BLAS.syrk!-backed pairwise cosine similarity for real-valued vector types
+# (TernaryHV, RealHV, GradedBipolarHV) with safe zero-vector handling (issue #80).
+function _similarity_matrix(hvs::AbstractVector{<:Union{TernaryHV, RealHV, GradedBipolarHV}})
+    n = length(hvs)
+    n == 0 && return Matrix{Float64}(undef, 0, 0)
+    hv1 = first(hvs)
+    HV = typeof(hv1)
+    D = length(hv1)
+    M = Matrix{Float64}(undef, D, n)
+    iszero_col = BitVector(undef, n)
+    for (j, hv) in enumerate(hvs)
+        hv isa HV || throw(
+            ArgumentError("cannot compute similarity matrix for mixed hypervector types: expected $HV, got $(typeof(hv))")
+        )
+        v = hv.v
+        length(v) == D ||
+            throw(DimensionMismatch("hypervector $j has length $(length(v)), expected $D"))
+        s2 = 0.0
+        @inbounds @simd for i in 1:D
+            x = Float64(v[i])
+            M[i, j] = x
+            s2 += x * x
+        end
+        if iszero(s2)
+            iszero_col[j] = true
+        else
+            iszero_col[j] = false
+            invn = inv(sqrt(s2))
+            @inbounds @simd for i in 1:D
+                M[i, j] *= invn
+            end
+        end
+    end
+    S = Matrix{Float64}(undef, n, n)
+    BLAS.syrk!('U', 'T', 1.0, M, 0.0, S)
+    @inbounds for j in 1:n
+        S[j, j] = 1.0
+        zj = iszero_col[j]
+        for i in 1:(j - 1)
+            val = if zj && iszero_col[i]
+                1.0
+            elseif zj || iszero_col[i]
+                0.0
+            else
+                clamp(S[i, j], -1.0, 1.0)
+            end
+            S[i, j] = val
+            S[j, i] = val
+        end
+    end
+    return S
+end
+
+# BLAS.syrk!-backed pairwise Jaccard similarity for GradedHV:
+# dot(u, v) / (sum(u) + sum(v) - dot(u, v)).
+function _similarity_matrix(hvs::AbstractVector{<:GradedHV})
+    n = length(hvs)
+    n == 0 && return Matrix{Float64}(undef, 0, 0)
+    hv1 = first(hvs)
+    HV = typeof(hv1)
+    D = length(hv1)
+    M = Matrix{Float64}(undef, D, n)
+    sums = Vector{Float64}(undef, n)
+    for (j, hv) in enumerate(hvs)
+        hv isa HV || throw(
+            ArgumentError("cannot compute similarity matrix for mixed hypervector types: expected $HV, got $(typeof(hv))")
+        )
+        v = hv.v
+        length(v) == D ||
+            throw(DimensionMismatch("hypervector $j has length $(length(v)), expected $D"))
+        s = 0.0
+        @inbounds @simd for i in 1:D
+            x = Float64(v[i])
+            M[i, j] = x
+            s += x
+        end
+        sums[j] = s
+    end
+    S = Matrix{Float64}(undef, n, n)
+    BLAS.syrk!('U', 'T', 1.0, M, 0.0, S)
+    @inbounds for j in 1:n
+        sj = sums[j]
+        S[j, j] = iszero(sj) ? 1.0 : S[j, j] / (2 * sj - S[j, j])
+        for i in 1:(j - 1)
+            d = S[i, j]
+            denom = sums[i] + sj - d
+            val = iszero(denom) ? 1.0 : d / denom
+            S[i, j] = val
+            S[j, i] = val
+        end
+    end
+    return S
+end
+
+# BLAS.syrk!-backed pairwise similarity for FHRR:
+# real(dot(u, v)) / D = ([re(u); im(u)]' * [re(v); im(v)]) / D.
+function _similarity_matrix(hvs::AbstractVector{<:FHRR})
+    n = length(hvs)
+    n == 0 && return Matrix{Float64}(undef, 0, 0)
+    hv1 = first(hvs)
+    HV = typeof(hv1)
+    D = length(hv1)
+    M = Matrix{Float64}(undef, 2 * D, n)
+    for (j, hv) in enumerate(hvs)
+        hv isa HV || throw(
+            ArgumentError("cannot compute similarity matrix for mixed hypervector types: expected $HV, got $(typeof(hv))")
+        )
+        v = hv.v
+        length(v) == D ||
+            throw(DimensionMismatch("hypervector $j has length $(length(v)), expected $D"))
+        @inbounds for i in 1:D
+            z = v[i]
+            M[i, j] = Float64(real(z))
+            M[D + i, j] = Float64(imag(z))
+        end
+    end
+    S = Matrix{Float64}(undef, n, n)
+    BLAS.syrk!('U', 'T', 1.0 / D, M, 0.0, S)
+    @inbounds for j in 1:n
+        S[j, j] = 1.0
+        for i in 1:(j - 1)
+            val = clamp(S[i, j], -1.0, 1.0)
+            S[i, j] = val
+            S[j, i] = val
+        end
+    end
+    return S
+end
+
 """
     similarity(hvs::AbstractVector{<:AbstractHV}; [method])
 
 Compute the pairwise similarity matrix for a vector of hypervectors using
 the similarity metric defined by the two-argument [`similarity`](@ref).
 """
-function similarity(hvs::AbstractVector{<:AbstractHV}; kwargs...)
+function similarity(hvs::AbstractVector{<:AbstractHV}; method::Union{Nothing, Symbol} = nothing)
+    method === nothing && return _similarity_matrix(hvs)
     n = length(hvs)
     S = zeros(n, n)
     off = firstindex(hvs) - 1
     for i in 1:n, j in i:n
-        S[i, j] = S[j, i] = similarity(hvs[off + i], hvs[off + j]; kwargs...)
+        S[i, j] = S[j, i] = similarity(hvs[off + i], hvs[off + j]; method)
     end
     return S
 end
