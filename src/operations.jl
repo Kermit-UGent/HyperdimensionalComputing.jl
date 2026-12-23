@@ -30,62 +30,7 @@ three_pi(x, y) = abs(x - y) == 1 ? zero(x) : x * y / (x * y + (one(x) - x) * (on
 fuzzy_xor(x, y) = (one(x) - x) * y + x * (one(y) - y)
 
 three_pi_bipol(x, y) = grad2bipol(three_pi(bipol2grad(x), bipol2grad(y)))
-fuzzy_xor_bipol(x, y) = grad2bipol(fuzzy_xor(bipol2grad(x), bipol2grad(y)))  # currently just *
-
-aggfun(::Type{<:AbstractHV}) = +
-aggfun(::GradedHV) = three_pi
-aggfun(::GradedBipolarHV) = three_pi_bipol
-
-bindfun(::AbstractHV) = *
-bindfun(::BinaryHV) = ⊻
-bindfun(::GradedHV) = fuzzy_xor
-bindfun(::GradedBipolarHV) = fuzzy_xor_bipol
-
-neutralbind(hdv::AbstractHV) = one(eltype(hdv))
-neutralbind(hdv::BinaryHV) = false
-neutralbind(hdv::GradedHV) = zero(eltype(hdv))
-neutralbind(hdv::GradedBipolarHV) = -one(eltype(hdv))
-
-noisy_and(a, b) = a == b ? a : rand(Bool)
-
-function elementreduce!(f, itr, init)
-    return foldl(itr; init) do acc, value
-        acc .= f.(acc, value)
-    end
-end
-
-# computes `r[i] = f(x[i], y[i+offset])`
-# assumes postive offset (for now)
-@inline function offsetcombine!(r, f, x, y, offset = 0)
-    @assert length(r) == length(x) == length(y)
-    n = length(r)
-    if offset == 0
-        r .= f.(x, y)
-    else
-        i′ = n - offset
-        for i in 1:n
-            i′ = i′ == n ? 1 : i′ + 1
-            @inbounds r[i] = f(x[i], y[i′])
-        end
-    end
-    return r
-end
-
-@inline function offsetcombine(f, x::V, y::V, offset = 0) where {V <: AbstractVecOrMat}
-    @assert length(x) == length(y)
-    r = similar(x)
-    n = length(r)
-    if offset == 0
-        r .= f.(x, y)
-    else
-        i′ = n - offset
-        for i in 1:n
-            i′ = i′ == n ? 1 : i′ + 1
-            @inbounds r[i] = f(x[i], y[i′])
-        end
-    end
-    return r
-end
+fuzzy_xor_bipol(x, y) = -(x * y) + zero(x)
 
 # BUNDLE
 # ------
@@ -101,9 +46,10 @@ end
 # from a caller-controlled stream), or `rng = Random.default_rng()` to recover
 # the previous, non-deterministic behaviour.
 function bundle(::V, hdvs, r; rng::Union{Nothing, AbstractRNG} = nothing) where {V <: Union{BinaryHV, BipolarHV}}
-    m = length(hdvs)
+    m = 0
     for hv in hdvs
         r .+= hv.v
+        m += 1
     end
     if iseven(m)  # break ties
         tie_rng = isnothing(rng) ? Xoshiro(hash(r)) : rng
@@ -114,16 +60,24 @@ function bundle(::V, hdvs, r; rng::Union{Nothing, AbstractRNG} = nothing) where 
     return V(out)
 end
 
-# ternary: just add them, no normalization by default
+# ternary: accumulate in Int to prevent overflow on narrow element types (e.g. Int8),
+# no normalization by default
 function bundle(
         ::TernaryHV, hdvs, r;
         normalize = false
     )
+    T = eltype(first(hdvs))
     for hv in hdvs
+        T = promote_type(T, eltype(hv))
         r .+= hv.v
     end
-    normalize && clamp!(r, -1, 1)
-    # inner constructor: bundling may exceed the ternary domain by design
+    if normalize
+        clamp!(r, -1, 1)
+        return TernaryHV{T}(r)
+    end
+    if T === eltype(r) || all(x -> typemin(T) ≤ x ≤ typemax(T), r)
+        return TernaryHV{T}(r)
+    end
     return TernaryHV{eltype(r)}(r)
 end
 
@@ -156,7 +110,11 @@ function bundle(::FHRR, hdvs, r)
     for hv in hdvs
         r .+= hv.v
     end
-    r ./= abs.(r)
+    # Guard exact phasor cancellation (0 + 0im) so normalization never produces NaN
+    @inbounds for i in eachindex(r)
+        a = abs(r[i])
+        r[i] = iszero(a) ? one(eltype(r)) : r[i] / a
+    end
     return _fhrr_unchecked(r)
 end
 
@@ -196,12 +154,12 @@ function bundle(hdvs; kwargs...)
     return bundle(hv, hdvs, r; kwargs...)
 end
 
-Base.:+(u::HV, v::AbstractArray...) where {HV <: AbstractHV} = bundle((u, v...))
+Base.:+(u::HV, v::HV, vs::HV...) where {HV <: AbstractHV} = bundle((u, v, vs...))
 
 # `sum` on a collection of hypervectors means bundling them, all at once. Without this
 # method Base would fold pairwise with `+`, which bundles a bundle and biases the result
 # towards the last elements (see the warning on `bundle`).
-Base.sum(hvs::AbstractVector{<:AbstractHV}) = bundle(hvs)
+Base.sum(hvs::AbstractArray{<:AbstractHV}) = bundle(hvs)
 Base.sum(hvs::Tuple{Vararg{AbstractHV}}) = bundle(hvs)
 
 # BINDING
@@ -233,7 +191,8 @@ Base.bind(hv1::GradedHV, hv2::GradedHV) = GradedHV(fuzzy_xor.(hv1.v, hv2.v), hv1
 Base.bind(hv1::GradedBipolarHV, hv2::GradedBipolarHV) = GradedBipolarHV(fuzzy_xor_bipol.(hv1.v, hv2.v), hv1.distr)
 Base.bind(hv1::FHRR, hv2::FHRR) = _fhrr_unchecked(hv1.v .* hv2.v)
 Base.:*(hv1::HV, hv2::HV) where {HV <: AbstractHV} = bind(hv1, hv2)
-Base.bind(hvs::AbstractVector{HV}) where {HV <: AbstractHV} = prod(hvs)
+Base.bind(hvs::AbstractVector{<:AbstractHV}) = prod(hvs)
+Base.bind(hvs::Tuple{Vararg{AbstractHV}}) = prod(hvs)
 
 
 """
@@ -280,31 +239,37 @@ Base.:/(hv1::HV, hv2::HV) where {HV <: AbstractHV} = unbind(hv1, hv2)
 Permutes hypervector in-place by a specified number of shifts.
 
 This operations is used to assign an order to hypervectors.
+
+## Extended help
+
+- For `k == 0`, this is no-op; it returns the input hypervector as is.
 """
-shift!(hv::AbstractHV, k = 1) = (circshift!(hv.v, k); hv)
+shift!(hv::AbstractHV, k = 1) = (iszero(k) || circshift!(hv.v, k); hv)
 
 
 """
     shift(hv::AbstractHV, k::Int)
 
-Permutes hypervector in-place by a specified number of shifts.
+Permutes hypervector by a specified number of shifts. 
 
 This operations is used to assign an order to hypervectors.
 """
-shift(hv::AbstractHV, k = 1) = shift!(copy(hv), k)
-shift(hv::TernaryHV{T}, k = 1) where {T} = TernaryHV{T}(circshift(hv.v, k))
-shift(hv::RealHV, k = 1) = RealHV(circshift(hv.v, k), hv.distr)
-shift(hv::GradedHV, k = 1) = GradedHV(circshift(hv.v, k), hv.distr)
-shift(hv::GradedBipolarHV, k = 1) = GradedBipolarHV(circshift(hv.v, k), hv.distr)
-shift(hv::FHRR, k = 1) = _fhrr_unchecked(circshift(hv.v, k))
+shift(hv::AbstractHV, k = 1) = iszero(k) ? hv : shift!(copy(hv), k)
+shift(hv::TernaryHV{T}, k = 1) where {T} = iszero(k) ? hv : TernaryHV{T}(circshift(hv.v, k))
+shift(hv::RealHV, k = 1) = iszero(k) ? hv : RealHV(circshift(hv.v, k), hv.distr)
+shift(hv::GradedHV, k = 1) = iszero(k) ? hv : GradedHV(circshift(hv.v, k), hv.distr)
+shift(hv::GradedBipolarHV, k = 1) = iszero(k) ? hv : GradedBipolarHV(circshift(hv.v, k), hv.distr)
+shift(hv::FHRR, k = 1) = iszero(k) ? hv : _fhrr_unchecked(circshift(hv.v, k))
 
 function shift!(hv::V, k = 1) where {V <: Union{BinaryHV, BipolarHV}}
+    iszero(k) && return hv
     v = similar(hv.v)  # empty bitvector
     hv.v .= circshift!(v, hv.v, k)
     return hv
 end
 
 function shift(hv::V, k = 1) where {V <: Union{BinaryHV, BipolarHV}}
+    iszero(k) && return hv
     v = similar(hv.v)  # empty bitvector
     return V(circshift!(v, hv.v, k))
 end
@@ -354,7 +319,7 @@ One can specify either:
 - `ptol=0.01` threshold for seeing that many matches due to chance
 """
 function Base.isapprox(u::T, v::T; atol = length(u) / 100, ptol = 0.01) where {T <: Union{BinaryHV, BipolarHV}}
-    @assert length(u) == length(v) "Vectors have to be of equal length"
+    length(u) == length(v) || throw(DimensionMismatch("Vectors have to be of equal length"))
     N = length(u)
     missmatches = sum(ui != vi for (ui, vi) in zip(u, v))
     matches = N - missmatches
@@ -364,24 +329,27 @@ function Base.isapprox(u::T, v::T; atol = length(u) / 100, ptol = 0.01) where {T
 end
 
 """
-    Base.isapprox(u::AbstractHV, v::AbstractHV, atol=length(u)/100, ptol=0.01)
+    Base.isapprox(u::AbstractHV, v::AbstractHV; ptol = 1e-10, N_bootstrap = 500)
 
 Measures when two hypervectors are similar (have more elements in common than expected
-by chance) using the Hamming distance. Uses a bootstrap to construct a null distribution.
+by chance) using the L1 distance. Uses a bootstrap to construct a null distribution.
 
 One can specify either:
-- `ptol=1e-10` threshold for seeing that many matches due to chance
-- `N_bootstrap=200` number of samples for bootstrapping
+- `ptol = 1e-10`: threshold for seeing that small a distance due to chance
+- `N_bootstrap = 500`: number of samples for bootstrapping
 """
 function Base.isapprox(u::T, v::T; ptol = 1.0e-10, N_bootstrap = 500) where {T <: AbstractHV}
-    @assert length(u) == length(v) "Vectors have to be of equal length"
+    length(u) == length(v) || throw(DimensionMismatch("Vectors have to be of equal length"))
     N = length(u)
     # bootstrap to find the zero distr
     B = [abs(rand(u) - rand(v)) for _ in 1:N_bootstrap]
     Bmean = N * mean(B)
     Bstd = sqrt(N) * std(B)
-    # Hamming distance
+    # L1 distance
     d = sum(abs(ui - vi) for (ui, vi) in zip(u, v))
+    if iszero(Bstd)
+        return d < Bmean
+    end
     # probability of seeing fewer mismatches due to chance
     pval = cdf(Normal(Bmean, Bstd), d)
     return pval < ptol
@@ -396,7 +364,7 @@ function randbv(n::Int, m::Int; rng::AbstractRNG = Random.default_rng())
 end
 
 function randbv(n::Int, p::Number; rng::AbstractRNG = Random.default_rng())
-    @assert 0 ≤ p ≤ 1 "p should be a valid probability"
+    0 ≤ p ≤ 1 || throw(DomainError(p, "p should be a valid probability in [0, 1]"))
     return randbv(n, round(Int, p * n); rng = rng)
 end
 
@@ -441,18 +409,24 @@ function perturbate!(::Type{HVBitVec}, hv::AbstractHV, binargs; rng::AbstractRNG
 end
 
 """
-    perturbate!(hv::AbstractHV, args...; rng::AbstractRNG = Random.GLOBAL_RNG)
+    perturbate!(hv::AbstractHV, n::Int; rng = Random.default_rng())
+    perturbate!(hv::AbstractHV, p::Real; rng = Random.default_rng())
+    perturbate!(hv::AbstractHV, I; rng = Random.default_rng())
 
-Perturbate hypervectors by randomly flipping values.
+Perturbate `hv` in-place by flipping or resampling `n` random positions, a fraction
+`p ∈ [0, 1]` of positions, or the indices/mask `I`.
 
 Refer to [`perturbate`](@ref) for example use cases.
 """
 perturbate!(hv, args...; rng::AbstractRNG = Random.default_rng()) = perturbate!(vectype(hv), hv, args...; rng = rng)
 
 """
-    perturbate(hv::AbstractHV, args...; rng::AbstractRNG = Random.GLOBAL_RNG)
+    perturbate(hv::AbstractHV, n::Int; rng = Random.default_rng())
+    perturbate(hv::AbstractHV, p::Real; rng = Random.default_rng())
+    perturbate(hv::AbstractHV, I; rng = Random.default_rng())
 
-Perturbate hypervectors by randomly flipping values.
+Return a copy of `hv` perturbated by flipping or resampling `n` random positions,
+a fraction `p ∈ [0, 1]` of positions, or the indices/mask `I`.
 
 # Examples
 
@@ -514,5 +488,13 @@ perturbate(hv::AbstractHV, args...; rng::AbstractRNG = Random.default_rng(), kwa
 
 # OTHER
 # -----
+"""
+    ^(hv::FHRR, x::Real)
+    ^(hv::FHRR, x::Number)
+
+Raise every phasor element of an [`FHRR`](@ref) hypervector to the power `x`.
+For real `x`, this scales each element's phase by `x` while staying on the complex
+unit circle, enabling fractional-power encoding of continuous values.
+"""
 Base.:^(hv::FHRR, x::Real) = _fhrr_unchecked(cis.(real(eltype(hv))(x) .* atan.(imag.(hv.v), real.(hv.v))))
 Base.:^(hv::FHRR, x::Number) = FHRR(hv.v .^ x)
