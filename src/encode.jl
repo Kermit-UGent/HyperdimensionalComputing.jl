@@ -699,11 +699,11 @@ rethreshold(rp::RandomProjection{HV}, θ) where {HV} =
 # The per-type nonlinearities mapping the projection z = R * x into each
 # hypervector domain. sign-like maps are scale-invariant; the rest scale by
 # the encoder's bandwidth β. `z > 0 ↦ +1, else -1` (not `sign`): a bipolar
-# element has no zero state; stored bit `true ↦ -1`, so `z .<= 0` builds the
+# element has no zero state; stored bit `true ↦ -1`, so `.!(z .> 0)` builds the
 # BitVector directly without an intermediate Vector{Int}.
 _ternary_elem(::Type{T}, z, θ) where {T} = abs(z) > θ ? (z > 0 ? one(T) : -one(T)) : zero(T)
 
-nonlinearity(::Type{<:BipolarHV}, z, rp) = BipolarHV(z .<= 0)
+nonlinearity(::Type{<:BipolarHV}, z, rp) = BipolarHV(.!(z .> 0))
 nonlinearity(::Type{<:BinaryHV}, z, rp) = BinaryHV(z .> 0)
 nonlinearity(::Type{TernaryHV}, z, rp) = TernaryHV{Int}(_ternary_elem.(Int, z, rp.θ))
 nonlinearity(::Type{TernaryHV{T}}, z, rp) where {T <: Integer} = TernaryHV{T}(_ternary_elem.(T, z, rp.θ))
