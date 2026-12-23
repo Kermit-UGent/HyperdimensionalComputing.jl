@@ -1,15 +1,14 @@
-# HyperdimensionalComputing.jl
+<p align="center">
+  <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/src/assets/logo-name-dark.svg">
+  <img alt="HyperdimensionalComputing.jl" src="docs/src/assets/logo-name.svg" height="600">
+  </picture>
+</p>
 
 [![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://KERMIT-UGent.github.io/HyperdimensionalComputing.jl/stable)
 [![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://KERMIT-UGent.github.io/HyperdimensionalComputing.jl/dev)
-[![Build Status](https://github.com/MichielStock/HyperdimensionalComputing.jl/workflows/CI/badge.svg)](https://github.com/MichielStock/HyperdimensionalComputing.jl/actions)
+[![Build Status](https://github.com/MichielStock/HyperdimensionalComputing.jl/workflows/CI/badge.svg)](https://github.com/KERMIT-UGent/HyperdimensionalComputing.jl/actions)
 [![code style: runic](https://img.shields.io/badge/code_style-%E1%9A%B1%E1%9A%A2%E1%9A%BE%E1%9B%81%E1%9A%B2-black)](https://github.com/fredrikekre/Runic.jl)
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="/docs/src/assets/logo-dark.png"/>
-  <source media="(prefers-color-scheme: light)" srcset="/docs/src/assets/logo.png"/>
-  <img alt="HyperdimensionalComputing.jl logo" src="/docs/src/assets/logo.png" align="right" style="padding-left:10px;" width="400"/>
-</picture>
 
 This package implements special types of vectors and associated methods for hyperdimensional
 computing/vector-symbolic architectures.
