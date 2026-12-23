@@ -310,21 +310,34 @@ true
 [`encode`](@ref), [`decode`](@ref), [`AbstractEncoder`](@ref),
 [`perturbate`](@ref)
 """
-struct LevelEncoder{HV <: AbstractHV, V <: AbstractVector{<:Real}, B <: Union{AbstractHV, Nothing}} <: AbstractEncoder{HV}
+struct LevelEncoder{
+        HV <: AbstractHV,
+        V <: AbstractVector{<:Real},
+        B <: Union{AbstractHV, Nothing},
+        P <: Union{Vector{<:Real}, Nothing},
+    } <: AbstractEncoder{HV}
     levels::Vector{HV}
     values::V
     base::B             # FPE base hypervector; `nothing` for ladder/precomputed
+    phases::P           # cached angle.(base.v) for FPE; `nothing` otherwise
     bandwidth::Float64  # ladder: flip fraction per step; FPE: β; NaN: precomputed
-    function LevelEncoder(levels::Vector{HV}, values::V, base::B, bandwidth::Real) where {HV <: AbstractHV, V <: AbstractVector{<:Real}, B <: Union{AbstractHV, Nothing}}
+    function LevelEncoder(
+            levels::Vector{HV}, values::V, base::B, phases::P, bandwidth::Real
+        ) where {
+            HV <: AbstractHV,
+            V <: AbstractVector{<:Real},
+            B <: Union{AbstractHV, Nothing},
+            P <: Union{Vector{<:Real}, Nothing},
+        }
         length(levels) == length(values) ||
             throw(ArgumentError("number of levels ($(length(levels))) must match number of values ($(length(values)))"))
         isempty(levels) && throw(ArgumentError("a LevelEncoder needs at least one level"))
-        return new{HV, V, B}(levels, values, base, Float64(bandwidth))
+        return new{HV, V, B, P}(levels, values, base, phases, Float64(bandwidth))
     end
 end
 
 LevelEncoder(levels::AbstractVector{<:AbstractHV}, values::AbstractVector{<:Real}) =
-    LevelEncoder(collect(levels), values, nothing, NaN)
+    LevelEncoder(collect(levels), values, nothing, nothing, NaN)
 
 # The ladder builder itself, shared by the constructor methods below: the
 # two-argument FHRR method dispatches to fractional power encoding instead, so
@@ -357,11 +370,11 @@ function ladder(
     )
     warn_nonlinear(values)
     meangap = (last(values) - first(values)) / (n - 1)
-    for i in 2:n
+    for i in (firstindex(values) + 1):lastindex(values)
         p = min(bandwidth * (values[i] - values[i - 1]) / meangap, maxflip)
         push!(levels, perturbate(last(levels), float(p); rng))
     end
-    return LevelEncoder(levels, values, nothing, bandwidth)
+    return LevelEncoder(levels, values, nothing, nothing, bandwidth)
 end
 
 levelgrid(values) = issorted(values) && allunique(values) ? values : sort!(unique(values))
@@ -371,7 +384,7 @@ levelgrid(values) = issorted(values) && allunique(values) ? values : sort!(uniqu
 # (0 for a range, about 0.5 for heavily skewed data such as PageRank scores).
 function spacing_deviation(values)
     lo, hi, n = first(values), last(values), length(values)
-    return maximum(abs(values[i] - (lo + (i - 1) * (hi - lo) / (n - 1))) for i in 1:n) / (hi - lo)
+    return maximum(abs(v - (lo + (i - 1) * (hi - lo) / (n - 1))) for (i, v) in enumerate(values)) / (hi - lo)
 end
 
 # Warn above the 1% Kolmogorov–Smirnov critical value 1.63/√n, so uniformly
@@ -407,7 +420,22 @@ function LevelEncoder(
     base = F(; D, rng)
     phases = angle.(base.v)
     levels = [phase_encode(phases, β * x) for x in values]
-    return LevelEncoder(levels, values, base, β)
+    return LevelEncoder(levels, values, base, phases, β)
+end
+
+function _nearest_sorted_index(values::AbstractRange, x::Real)
+    lo, hi = first(values), last(values)
+    x ≤ lo && return firstindex(values)
+    x ≥ hi && return lastindex(values)
+    k = round(Int, (x - lo) / step(values))
+    return firstindex(values) + clamp(k, 0, length(values) - 1)
+end
+
+function _nearest_sorted_index(values::AbstractVector{<:Real}, x::Real)
+    i = searchsortedfirst(values, x)
+    i ≤ firstindex(values) && return firstindex(values)
+    i > lastindex(values) && return lastindex(values)
+    return abs(x - values[i - 1]) ≤ abs(values[i] - x) ? i - 1 : i
 end
 
 """
@@ -417,16 +445,22 @@ Encode the number `x` as a hypervector using the encoder's shared level set:
 the level whose value is nearest to `x` for a ladder encoder, or the continuous
 `base^(β * x)` for a fractional power ([`FHRR`](@ref)) encoder. Out-of-range
 values snap to the nearest level by default; pass `testbound = true` to throw a
-`DomainError` instead. See [`LevelEncoder`](@ref).
+`DomainError` instead. Returns a fresh copy of the level hypervector so in-place
+operations (`shift!`, `perturbate!`) cannot mutate the encoder's internal table.
+See [`LevelEncoder`](@ref).
 """
 function encode(lvl::LevelEncoder, x::Number; testbound::Bool = false)
     if testbound
         lo, hi = extrema(lvl.values)
         lo ≤ x ≤ hi || throw(DomainError(x, "value outside the encoder's range [$lo, $hi]"))
     end
-    lvl.base === nothing || return phase_encode(angle.(lvl.base.v), lvl.bandwidth * x)
-    (_, ind) = findmin(v -> abs(x - v), lvl.values)
-    return lvl.levels[ind]
+    lvl.phases === nothing || return phase_encode(lvl.phases, lvl.bandwidth * x)
+    ind = if !isnan(lvl.bandwidth)
+        _nearest_sorted_index(lvl.values, x)
+    else
+        last(findmin(v -> abs(x - v), lvl.values))
+    end
+    return copy(lvl.levels[ind - firstindex(lvl.values) + firstindex(lvl.levels)])
 end
 
 """
@@ -438,23 +472,32 @@ works for noisy hypervectors such as bundles, but quantized to the encoder's
 value grid).
 
 For a fractional power ([`FHRR`](@ref)) encoder, `method = :analytic` instead
-inverts the phases directly (`mean(real(log(hv) / log(base)) / β)`), giving a
-continuous, grid-free estimate — but it assumes a *clean* encoded vector and
-degrades on noisy ones; the default `:nearest` is the robust choice. See
-[`LevelEncoder`](@ref).
+inverts the phases directly (`mean(angle.(hv.v) ./ phases) / β`), giving a
+continuous, grid-free estimate — but it assumes a *clean* encoded vector within
+the unwrap domain `|β * x| ≤ 1` (outside that range, phases wrap modulo `2π` and
+analytic decoding degrades; a warning is emitted if phase wrapping is detected).
+The default `:nearest` is the robust choice. See [`LevelEncoder`](@ref).
 """
 function decode(lvl::LevelEncoder, hv::AbstractHV; method::Symbol = :nearest)
     if method === :nearest
         (_, ind) = findmax(v -> similarity(v, hv), lvl.levels)
-        return lvl.values[ind]
+        return lvl.values[ind - firstindex(lvl.levels) + firstindex(lvl.values)]
     elseif method === :analytic
-        lvl.base === nothing && throw(
+        lvl.phases === nothing && throw(
             ArgumentError(
                 "analytic decoding requires a fractional power (FHRR) encoder; " *
                     "this encoder has no base hypervector — use `method = :nearest`"
             )
         )
-        return mean(@. real(log(hv.v) / log(lvl.base.v)) / lvl.bandwidth)
+        ratios = angle.(hv.v) ./ lvl.phases
+        x_est = mean(ratios) / lvl.bandwidth
+        if abs(lvl.bandwidth * x_est) > 1 || std(ratios) > 0.5
+            @warn(
+                "Analytic FHRR decoding may be inaccurate due to phase wrapping (valid unwrap " *
+                    "domain is |β * x| ≤ 1) or noise; consider `method = :nearest`."
+            )
+        end
+        return x_est
     else
         throw(ArgumentError("unknown decoding method $(repr(method)); expected :nearest or :analytic"))
     end
@@ -521,7 +564,7 @@ strongest bridge between hyperdimensional computing and kernel methods.
 
     RandomProjection(HV, d::Int; D = 10_000, matrix = :gaussian, θ = 0, β = 1/√d, seed, rng)
     RandomProjection(HV, R::AbstractMatrix; θ = 0, β = 1/√size(R, 2))
-    RandomProjection(TernaryHV, X::AbstractMatrix; target_sparsity, D = 10_000, matrix, seed, rng)
+    RandomProjection(TernaryHV; data::AbstractMatrix, target_sparsity, D = 10_000, matrix, seed, rng)
 
 The first draws a fresh `D × d` matrix: `:gaussian` (`N(0,1)`, default),
 `:bipolar` (`{-1, +1}`) or `:sparse_ternary` (`{-1, 0, +1}` with nonzero
@@ -532,12 +575,10 @@ The second wraps a **supplied** matrix (`d` and `D` are read off its size), for
 reproducible, saved or structured projections.
 
 The third is the data-driven ternary constructor: it reads the `d × n` data
-matrix `X` (columns are observations) once at construction and solves for the
+matrix `data` (columns are observations) once at construction and solves for the
 global scalar `θ` such that encoded training columns have a fraction
 `target_sparsity` of zero elements. This is construction from data, not
-fitting: the returned encoder is as immutable as any other. (For `TernaryHV`
-the positional matrix is interpreted as data `X` when `target_sparsity` is
-given, and as a supplied projection matrix otherwise.)
+fitting: the returned encoder is as immutable as any other.
 
 # Examples
 
@@ -563,14 +604,8 @@ RandomProjection{FHRR}: 3 features → 10000-dimensional FHRR (β = 0.5)
 
 julia> y = [0.7, -0.2, 0.4];   # ‖x - y‖ = 0.2
 
-julia> similarity(encode(rff, x), encode(rff, y)) ≈ exp(-(0.5 * 0.2)^2 / 2) atol = 0.02
-ERROR: ParseError:
-# Error @ none:1:69
-similarity(encode(rff, x), encode(rff, y)) ≈ exp(-(0.5 * 0.2)^2 / 2) atol = 0.02
-#                                                                   └──────────┘ ── extra tokens after end of expression
-Stacktrace:
- [1] top-level scope
-   @ none:1
+julia> isapprox(similarity(encode(rff, x), encode(rff, y)), exp(-(0.5 * 0.2)^2 / 2); atol = 0.02)
+true
 ```
 
 # See also
@@ -578,16 +613,22 @@ Stacktrace:
 [`encode`](@ref), [`decode`](@ref), [`rethreshold`](@ref),
 [`AbstractEncoder`](@ref), [`LevelEncoder`](@ref)
 """
-struct RandomProjection{HV <: AbstractHV, T} <: AbstractEncoder{HV}
-    R::Matrix{Float64}   # D × d, drawn (or supplied) once
+struct RandomProjection{
+        HV <: AbstractHV,
+        M <: AbstractMatrix{<:Real},
+        T <: Union{Real, AbstractVector{<:Real}},
+    } <: AbstractEncoder{HV}
+    R::M                 # D × d, drawn (or supplied) once
     θ::T                 # ternary threshold; scalar or per-component vector
     bandwidth::Float64   # scale β for RealHV/graded/FHRR (RFF bandwidth)
-    function RandomProjection{HV}(R::Matrix{Float64}, θ::T, bandwidth::Real) where {HV <: AbstractHV, T <: Union{Real, AbstractVector{<:Real}}}
+    function RandomProjection{HV}(
+            R::M, θ::T, bandwidth::Real
+        ) where {HV <: AbstractHV, M <: AbstractMatrix{<:Real}, T <: Union{Real, AbstractVector{<:Real}}}
         θ isa AbstractVector && length(θ) != size(R, 1) && throw(
             ArgumentError("per-component θ must have length D = $(size(R, 1)), got $(length(θ))")
         )
         bandwidth > 0 || throw(ArgumentError("β must be positive, got $bandwidth"))
-        return new{HV, T}(R, θ, Float64(bandwidth))
+        return new{HV, M, T}(R, θ, Float64(bandwidth))
     end
 end
 
@@ -628,30 +669,27 @@ function RandomProjection(
     return RandomProjection{HV}(projection_matrix(matrix, D, d; rng), θ, β)
 end
 
-# Supplied-matrix path, shared between the generic method and the ternary
-# method below (which cannot reach the generic one: dispatch is positional).
-supplied_projection(HV::Type{<:AbstractHV}, R::AbstractMatrix{<:Real}, θ, β) =
-    RandomProjection{HV}(Matrix{Float64}(R), θ, something(β, 1 / sqrt(size(R, 2))))
-
 RandomProjection(HV::Type{<:AbstractHV}, R::AbstractMatrix{<:Real}; θ = 0.0, β = nothing) =
-    supplied_projection(HV, R, θ, β)
+    RandomProjection{HV}(R, θ, something(β, 1 / sqrt(size(R, 2))))
 
 function RandomProjection(
-        HV::Type{<:TernaryHV}, X::AbstractMatrix{<:Real};
-        target_sparsity = nothing, θ = 0.0, β = nothing,
-        D::Integer = 10_000, matrix::Symbol = :gaussian,
-        seed = nothing, rng::AbstractRNG = Random.default_rng()
+        HV::Type{<:TernaryHV};
+        data::AbstractMatrix{<:Real},
+        target_sparsity::Real,
+        β = nothing,
+        D::Integer = 10_000,
+        matrix::Symbol = :gaussian,
+        seed = nothing,
+        rng::AbstractRNG = Random.default_rng()
     )
-    # without a target sparsity, the matrix is a supplied projection matrix
-    target_sparsity === nothing && return supplied_projection(HV, X, θ, β)
     0 < target_sparsity < 1 ||
         throw(ArgumentError("target_sparsity must lie in (0, 1), got $target_sparsity"))
     rng = seed === nothing ? rng : Xoshiro(seed)
-    d = size(X, 1)
+    d = size(data, 1)
     R = projection_matrix(matrix, D, d; rng)
     # the global threshold zeroing exactly a target_sparsity fraction of the
     # projected training data
-    θ_data = quantile(vec(abs.(R * X)), target_sparsity)
+    θ_data = quantile(vec(abs.(R * data)), target_sparsity)
     return RandomProjection{HV}(R, θ_data, something(β, 1 / sqrt(d)))
 end
 
@@ -669,10 +707,27 @@ rethreshold(rp::RandomProjection{HV}, θ) where {HV} =
 # The per-type nonlinearities mapping the projection z = R * x into each
 # hypervector domain. sign-like maps are scale-invariant; the rest scale by
 # the encoder's bandwidth β. `z > 0 ↦ +1, else -1` (not `sign`): a bipolar
-# element has no zero state, and Bool vectors would be read as raw bits.
-nonlinearity(::Type{<:BipolarHV}, z, rp) = BipolarHV(ifelse.(z .> 0, 1, -1))
+# element has no zero state; stored bit `true ↦ -1`, so `z .<= 0` builds the
+# BitVector directly without an intermediate Vector{Int}.
+function _ternary_nonlinearity(::Type{T}, z, θ::Real) where {T <: Integer}
+    out = Vector{T}(undef, length(z))
+    @inbounds for (i, zi) in enumerate(z)
+        out[i] = abs(zi) > θ ? (zi > 0 ? one(T) : -one(T)) : zero(T)
+    end
+    return TernaryHV{T}(out)
+end
+function _ternary_nonlinearity(::Type{T}, z, θ::AbstractVector) where {T <: Integer}
+    out = Vector{T}(undef, length(z))
+    @inbounds for (i, (zi, θi)) in enumerate(zip(z, θ))
+        out[i] = abs(zi) > θi ? (zi > 0 ? one(T) : -one(T)) : zero(T)
+    end
+    return TernaryHV{T}(out)
+end
+
+nonlinearity(::Type{<:BipolarHV}, z, rp) = BipolarHV(z .<= 0)
 nonlinearity(::Type{<:BinaryHV}, z, rp) = BinaryHV(z .> 0)
-nonlinearity(::Type{<:TernaryHV}, z, rp) = TernaryHV(sign.(z) .* (abs.(z) .> rp.θ))
+nonlinearity(::Type{TernaryHV}, z, rp) = _ternary_nonlinearity(Int, z, rp.θ)
+nonlinearity(::Type{TernaryHV{T}}, z, rp) where {T <: Integer} = _ternary_nonlinearity(T, z, rp.θ)
 nonlinearity(::Type{<:RealHV}, z, rp) = RealHV(rp.bandwidth .* z)
 nonlinearity(::Type{<:GradedHV}, z, rp) = GradedHV(@. 1 / (1 + exp(-rp.bandwidth * z)))
 nonlinearity(::Type{<:GradedBipolarHV}, z, rp) = GradedBipolarHV(tanh.(rp.bandwidth .* z))
@@ -684,9 +739,9 @@ nonlinearity(::Type{<:FHRR}, z, rp) = phase_encode(z, rp.bandwidth)
 
 Encode the feature vector `x` (length `d`) as a hypervector: project through
 the encoder's fixed matrix (`z = R * x`) and apply the output type's
-nonlinearity. A `d × n` matrix is encoded per column, returning a vector of
-`n` hypervectors — all comparable, having passed through the same `R`. See
-[`RandomProjection`](@ref).
+nonlinearity. A `d × n` matrix is encoded per column via a single matrix
+multiplication `R * X`, returning a vector of `n` hypervectors — all comparable,
+having passed through the same `R`. See [`RandomProjection`](@ref).
 """
 function encode(rp::RandomProjection{HV}, x::AbstractVector{<:Real}) where {HV}
     d = size(rp.R, 2)
@@ -695,7 +750,13 @@ function encode(rp::RandomProjection{HV}, x::AbstractVector{<:Real}) where {HV}
     return nonlinearity(HV, rp.R * x, rp)
 end
 
-encode(rp::RandomProjection, X::AbstractMatrix{<:Real}) = [encode(rp, x) for x in eachcol(X)]
+function encode(rp::RandomProjection{HV}, X::AbstractMatrix{<:Real}) where {HV}
+    d = size(rp.R, 2)
+    size(X, 1) == d ||
+        throw(DimensionMismatch("expected a feature matrix with $d rows, got $(size(X, 1))"))
+    Z = rp.R * X
+    return [nonlinearity(HV, @view(Z[:, j]), rp) for j in axes(Z, 2)]
+end
 
 """
     decode(rp::RandomProjection, hv::AbstractHV, references; method = :nearest)

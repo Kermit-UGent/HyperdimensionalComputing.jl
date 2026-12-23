@@ -155,8 +155,9 @@ bundling and shift operations.
 - [`bindsequence`](@ref): Binding-sequence encoding, binding-variant of this encoder
 """
 function bundlesequence(vs::AbstractVector{<:AbstractHV})
-    @assert length(vs) > 1 "Can't bundle sequence of a single hypervector"
-    return bundle([shift(hv, i - 1) for (i, hv) in enumerate(vs)])
+    isempty(vs) && throw(ArgumentError("sequence must be non-empty"))
+    length(vs) == 1 && return copy(first(vs))
+    return bundle(shift(hv, i - 1) for (i, hv) in enumerate(vs))
 end
 
 """
@@ -205,9 +206,51 @@ binding and shift operations.
 
 - [`bundlesequence`](@ref): Bundle-sequence encoding, bundling-variant of this encoder
 """
+function _bind_inplace!(acc::BitVector, src::BitVector, ::Type{<:Union{BinaryHV, BipolarHV}})
+    acc .⊻= src
+    return acc
+end
+function _bind_inplace!(acc::Vector, src::Vector, ::Type{<:Union{TernaryHV, RealHV, FHRR}})
+    acc .*= src
+    return acc
+end
+function _bind_inplace!(acc::Vector, src::Vector, ::Type{<:GradedHV})
+    acc .= fuzzy_xor.(acc, src)
+    return acc
+end
+function _bind_inplace!(acc::Vector, src::Vector, ::Type{<:GradedBipolarHV})
+    acc .= fuzzy_xor_bipol.(acc, src)
+    return acc
+end
+
+_wrap_bind_acc(acc, hv::HV) where {HV <: Union{BinaryHV, BipolarHV}} = HV(acc)
+_wrap_bind_acc(acc, ::TernaryHV) = TernaryHV{eltype(acc)}(acc)
+_wrap_bind_acc(acc, hv::RealHV) = RealHV(acc, hv.distr)
+_wrap_bind_acc(acc, hv::GradedHV) = GradedHV(acc, hv.distr)
+_wrap_bind_acc(acc, hv::GradedBipolarHV) = GradedBipolarHV(acc, hv.distr)
+_wrap_bind_acc(acc, ::FHRR) = _fhrr_unchecked(acc)
+
+function _bindsequence_with_scratch(vs::AbstractVector{<:AbstractHV}, scratch)
+    hv1 = first(vs)
+    HV = typeof(hv1)
+    acc = copy(hv1.v)
+    k = 0
+    for hv in vs
+        if k > 0
+            circshift!(scratch, hv.v, k)
+            _bind_inplace!(acc, scratch, HV)
+        end
+        k += 1
+    end
+    return _wrap_bind_acc(acc, hv1)
+end
+
 function bindsequence(vs::AbstractVector{<:AbstractHV})
-    @assert length(vs) > 1 "Can't bind sequence of a single hypervector"
-    return bind([shift(hv, i - 1) for (i, hv) in enumerate(vs)])
+    isempty(vs) && throw(ArgumentError("sequence must be non-empty"))
+    length(vs) == 1 && return copy(first(vs))
+    hv1 = first(vs)
+    scratch = similar(hv1.v)
+    return _bindsequence_with_scratch(vs, scratch)
 end
 
 """
@@ -257,8 +300,9 @@ and \$\\oplus\$ are the binding and bundling operations.
 - [Torchhd documentation](https://torchhd.readthedocs.io/en/stable/generated/torchhd.hash_table.html)
 """
 function hashtable(keys::T, values::T) where {T <: AbstractVector{<:AbstractHV}}
-    @assert length(keys) == length(values) "Number of keys and values aren't equal"
-    return bundle(map(prod, zip(keys, values)))
+    length(keys) == length(values) ||
+        throw(DimensionMismatch("Number of keys and values must be equal"))
+    return bundle(bind(k, v) for (k, v) in zip(keys, values))
 end
 
 """
@@ -351,22 +395,22 @@ julia> ngrams(vs)
 This encoding is defined by the following mathematical notation:
 
 ```math
-\\bigoplus_{i=1}^{m-n}\\bigotimes_{j=1}^{n-1}\\rho^{n-j-1}(V_{i+j})
+\\bigoplus_{i=1}^{m-n+1}\\bigotimes_{j=0}^{n-1}\\rho^{j}(V_{i+j})
 ```
 
 where \$V\$ is the collection of hypervectors, \$m\$ is the number of hypervectors in the
 collection \$V\$, \$n\$ is the window size, \$i\$ is the position in the sequence, \$j\$ is the
-position in the _n_-gram, and \$\\oplus\$, \$\\otimes\$ and \$\\rho\$ are the bundling, binding
+offset within the _n_-gram, and \$\\oplus\$, \$\\otimes\$ and \$\\rho\$ are the bundling, binding
 and shift operations.
 
 !!! note
-    - For `n = 1` use `multiset()` instead
-    - For `n = m` use `bindsequence()` instead
+    - For `n = 1` this is equivalent to [`multiset`](@ref)
+    - For `n = m` this is equivalent to [`bindsequence`](@ref)
 
 # See also
 
-- [`multiset`](@ref): Multiset encoding, equivalent to `ngram(vs, 1)`
-- [`bindsequence`](@ref): Bind-sequence encoding, equivalent to `ngram(vs, length(vs))`
+- [`multiset`](@ref): Multiset encoding, equivalent to `ngrams(vs, 1)`
+- [`bindsequence`](@ref): Bind-sequence encoding, equivalent to `ngrams(vs, length(vs))`
 
 # References
 
@@ -374,16 +418,18 @@ and shift operations.
 """
 function ngrams(vs::AbstractVector{<:AbstractHV}, n::Int = 3)
     l = length(vs)
-    p = l - n + 1
-    @assert 1 <= n <= length(vs) "`n` must be 1 ≤ n ≤ $l"
-    return map(
-        s -> bindsequence(s),
-        (vs[f:(f + (n - 1))] for f in 1:p)
-    ) |> multiset
+    1 ≤ n ≤ l || throw(ArgumentError("`n` must satisfy 1 ≤ n ≤ $l, got $n"))
+    n == 1 && return multiset(vs)
+    scratch = similar(first(vs).v)
+    lo = firstindex(vs)
+    hi = lastindex(vs) - n + 1
+    return bundle(
+        _bindsequence_with_scratch(@view(vs[f:(f + n - 1)]), scratch) for f in lo:hi
+    )
 end
 
 """
-    graph(source::T, target::T, directed::Bool = false)
+    graph(source::T, target::T; directed::Bool = false)
 
 Graph for `source`-`target` pairs. Can be directed or undirected.
 
@@ -441,6 +487,7 @@ where \$V\$ is the node hypervector, \$i\$ and \$j\$ refer to the source and tar
 
 """
 function graph(source::T, target::T; directed::Bool = false) where {T <: AbstractVector{<:AbstractHV}}
-    @assert length(source) == length(target) "`source` and `target` must be the same length"
-    return hashtable(source, shift.(target, convert(Int, directed)))
+    length(source) == length(target) ||
+        throw(DimensionMismatch("`source` and `target` must be the same length"))
+    return directed ? hashtable(source, shift.(target, 1)) : hashtable(source, target)
 end

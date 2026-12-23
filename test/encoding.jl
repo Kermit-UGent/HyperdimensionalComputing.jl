@@ -1,3 +1,8 @@
+using OffsetArrays: OffsetVector
+using Random: Xoshiro
+using SparseArrays: sparse
+using Test
+
 # Extension-point demo for the encode-strategy tests: one struct, one method.
 struct ReversedSeq <: AbstractEncoding end
 function HyperdimensionalComputing.encode(HV::Type{<:AbstractHV}, x, ::ReversedSeq; kwargs...)
@@ -41,6 +46,13 @@ end
         @test_throws ArgumentError NGram(0)
         @test_throws ArgumentError encode(BinaryHV, "AC", KMer(3); D = D)
 
+        # issue #75: NGram(1) and length-1 Sequence() work
+        @test encode(BinaryHV, "ACGT", NGram(1); D = D) == encode(BinaryHV, "ACGT", BagOfSymbols(); D = D)
+        @test encode(BinaryHV, "A", Sequence(); D = D) == encode(BinaryHV, 'A'; D = D)
+        @test bindsequence([encode(BinaryHV, 'A'; D = D)]) == encode(BinaryHV, 'A'; D = D)
+        @test bundlesequence([encode(BinaryHV, 'A'; D = D)]) == encode(BinaryHV, 'A'; D = D)
+        @test ngrams(OffsetVector(vs, -2:(length(vs) - 3)), 3) == ngrams(vs, 3)
+
         # extension point: a struct plus one encode method is all it takes
         @test encode(BinaryHV, "AB", ReversedSeq(); D = D) ==
             encode(BinaryHV, "BA", Sequence(); D = D)
@@ -66,17 +78,19 @@ end
 
     @testset "bundlesequence" begin
         @test bundlesequence(hvs).v == ones(Bool, 5)
-        @test_throws AssertionError bundlesequence([first(hvs)])
+        @test bundlesequence([first(hvs)]) == first(hvs)
+        @test_throws ArgumentError bundlesequence(BinaryHV[])
     end
 
     @testset "bindsequence" begin
         @test bindsequence(hvs).v == ones(Bool, 5)
-        @test_throws AssertionError bindsequence([first(hvs)])
+        @test bindsequence([first(hvs)]) == first(hvs)
+        @test_throws ArgumentError bindsequence(BinaryHV[])
     end
 
     @testset "hashtable" begin
         @test hashtable(hvs, hvs) == zeros(Bool, 5)
-        @test_throws AssertionError hashtable(hvs, hvs[1:2])
+        @test_throws DimensionMismatch hashtable(hvs, hvs[1:2])
     end
 
     @testset "crossproduct" begin
@@ -86,8 +100,8 @@ end
     @testset "ngrams" begin
         @test ngrams(hvs).v == Bool.([0, 1, 0, 0, 1])
         @test ngrams(hvs) == bundle([hvs[1] * ρ(hvs[2]) * ρ(hvs[3], 2), hvs[2] * ρ(hvs[3]) * ρ(hvs[4], 2), hvs[3] * ρ(hvs[4]) * ρ(hvs[5], 2)])
-        @test_throws AssertionError ngrams(hvs, 0)
-        @test_throws AssertionError ngrams(hvs, length(hvs) + 1)
+        @test_throws ArgumentError ngrams(hvs, 0)
+        @test_throws ArgumentError ngrams(hvs, length(hvs) + 1)
     end
 
     @testset "graph" begin
@@ -95,7 +109,7 @@ end
         t = [3, 4, 2, 1, 4]
         @test graph(hvs[s], hvs[t]) == Bool.([0, 0, 0, 0, 0])
         @test graph(hvs[s], hvs[t]; directed = true) == Bool.([1, 0, 0, 1, 0])
-        @test_throws AssertionError graph(hvs[s], hvs[[1, 2, 3]])
+        @test_throws DimensionMismatch graph(hvs[s], hvs[[1, 2, 3]])
     end
 
     @testset "LevelEncoder" begin
@@ -219,6 +233,23 @@ end
             @test_throws ArgumentError LevelEncoder(BinaryHV, (0, 1), 1)
             @test_throws ArgumentError LevelEncoder(BinaryHV, (0, 1), 10; bandwidth = 0)
             @test_throws ArgumentError LevelEncoder(BinaryHV, (0, 1), 10; bandwidth = 1.5)
+
+            # issue #75: encode returns a fresh copy so in-place ops cannot alias lvl.levels
+            before = copy(lvl.levels[5])
+            hv_enc = encode(lvl, lvl.values[5])
+            @test hv_enc !== lvl.levels[5]
+            shift!(hv_enc, 3)
+            @test lvl.levels[5] == before
+
+            # issue #75: OffsetVector values work in LevelEncoder
+            ov = OffsetVector(collect(0.0:0.25:1.0), -2:2)
+            lvl_ov = LevelEncoder(BinaryHV, ov; D = 200, seed = 1)
+            @test decode(lvl_ov, encode(lvl_ov, 0.5)) == 0.5
+
+            # issue #75: analytic FHRR decode warns outside unwrap domain |β * x| > 1
+            fpe = LevelEncoder(FHRR, 0:0.1:10; D = 500, seed = 1)
+            @test fpe.phases == angle.(fpe.base.v)
+            @test_logs (:warn, r"phase wrapping") decode(fpe, encode(fpe, 15.0); method = :analytic)
         end
     end
 
@@ -280,53 +311,47 @@ end
 
         @testset "ternary data-driven threshold" begin
             X = randn(Xoshiro(1), 4, 100)
-            rp = RandomProjection(TernaryHV, X; target_sparsity = 0.7, D = 1_000, seed = 2)
+            rp = RandomProjection(TernaryHV; data = X, target_sparsity = 0.7, D = 1_000, seed = 2)
             encoded = encode(rp, X)   # per-column, all comparable
             @test length(encoded) == 100
             @test encoded[7] == encode(rp, X[:, 7])
             zerofrac = sum(hv -> count(iszero, collect(hv)), encoded) / (1_000 * 100)
             @test zerofrac ≈ 0.7 atol = 0.01
             @test !ismutable(rp)   # construction from data, not fitting
-            @test_throws ArgumentError RandomProjection(TernaryHV, X; target_sparsity = 1.2)
+            @test_throws ArgumentError RandomProjection(TernaryHV; data = X, target_sparsity = 1.2)
         end
 
-        @testset "ternary constructor: positional collision" begin
-            # `RandomProjection(TernaryHV, M)` reads M as a supplied projection
-            # matrix; `RandomProjection(TernaryHV, M; target_sparsity)` reads M
-            # as training data. Same positional shape, opposite meanings of the
-            # matrix — these tests pin the documented reading of each path and
-            # that a misread cannot silently encode the intended features.
+        @testset "ternary constructor: no positional collision" begin
             R = randn(Xoshiro(11), 50, 4)
             x4 = [0.3, -1.0, 0.8, 0.1]
 
-            # supplied-matrix path: D and d are read off size(R), and encode
-            # projects through R itself (R is not treated as data)
+            # supplied-matrix path: D and d are read off size(R), and inapplicable
+            # data-path keywords like D or target_sparsity are rejected
             rp = RandomProjection(TernaryHV, R; θ = 0.2)
             @test size(rp.R) == (50, 4)
             z = R * x4
             @test collect(encode(rp, x4)) == Int.(sign.(z) .* (abs.(z) .> 0.2))
+            @test_throws MethodError RandomProjection(TernaryHV, R; D = 500)
+            @test_throws MethodError RandomProjection(TernaryHV, R; target_sparsity = 0.3)
 
-            # data-driven path: M is d × n data, so the drawn R has D rows and
-            # size(M, 1) columns, and the sparsity target is hit
+            # data-driven path uses keyword arguments only
             X = randn(Xoshiro(12), 4, 60)
-            rpd = RandomProjection(TernaryHV, X; target_sparsity = 0.3, D = 500, seed = 13)
+            rpd = RandomProjection(TernaryHV; data = X, target_sparsity = 0.3, D = 500, seed = 13)
             @test size(rpd.R) == (500, 4)
             zerofrac = sum(hv -> count(iszero, collect(hv)), encode(rpd, X)) / (500 * 60)
             @test zerofrac ≈ 0.3 atol = 0.01
 
-            # the dangerous misread: data passed WITHOUT target_sparsity is
-            # taken as a projection matrix (here D = 4, d = 60). That reading
-            # is coherent on its own terms, but the intended 4-feature vectors
-            # CANNOT be encoded through it — the mistake surfaces as an
-            # immediate error at first use, never as silently wrong
-            # hypervectors of the intended features
-            oops = RandomProjection(TernaryHV, X)
-            @test size(oops.R) == (4, 60)
-            @test_throws DimensionMismatch encode(oops, x4)
-            @test encode(oops, randn(Xoshiro(14), 60)) isa TernaryHV
-            # NOTE: a *square* matrix is genuinely ambiguous — both readings
-            # yield a working encoder — and cannot be caught by tests without
-            # changing the constructor. Tracked as a design item in TODO.md.
+            # issue #75: parameterized R preserves Float32 / SparseMatrixCSC, and TernaryHV{Int8} is respected
+            R32 = randn(Xoshiro(15), Float32, 40, 4)
+            rp32 = RandomProjection(BipolarHV, R32)
+            @test rp32.R isa Matrix{Float32}
+            @test encode(rp32, Float32.(x4)) isa BipolarHV
+
+            Rsp = sparse(R)
+            rpsp = RandomProjection(TernaryHV{Int8}, Rsp; θ = 0.2)
+            @test rpsp.R === Rsp
+            @test encode(rpsp, x4) isa TernaryHV{Int8}
+            @test encode(rpsp, x4) == encode(rp, x4)
         end
 
         @testset "scalar and vector θ, rethreshold" begin
