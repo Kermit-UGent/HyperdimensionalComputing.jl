@@ -1,3 +1,8 @@
+using LinearAlgebra: dot, norm
+using OffsetArrays: OffsetVector
+using Statistics: mean
+using Test
+
 @testset "inference" begin
 
     import HyperdimensionalComputing: sim_cos, sim_jacc, dist_hamming
@@ -9,7 +14,7 @@
         @test similarity(x, y) ≈ 1 / 3 ≈ sim_jacc(x.v, y.v)
         @test similarity(x, y) == δ(x)(y)
         @test dist_hamming(x, y) == 2
-        @test similarity(x, y; method = :hamming) == 2
+        @test similarity(x, y; method = :hamming) == 0.5
 
         # issue #76: non-64-aligned length checks BitVector chunk tail bits
         a = BinaryHV(; D = 130, seed = 1)
@@ -131,5 +136,36 @@
         @test check_zero_alloc(BipolarHV(; D = 1000, seed = 1), BipolarHV(; D = 1000, seed = 2)) == 0
         @test check_zero_alloc(TernaryHV{Int32}(; D = 1000, seed = 1), TernaryHV{Int32}(; D = 1000, seed = 2)) == 0
         @test check_zero_alloc(RealHV(randn(Float32, 1000)), RealHV(randn(Float32, 1000))) == 0
+    end
+
+    @testset "issue #75 inference fixes" begin
+        # Cross-type dot computes true elementwise dot product
+        @test dot(BinaryHV(trues(4)), BipolarHV(ones(Int, 4))) == 4
+
+        # :hamming returns normalized match fraction in [0, 1] for BipolarHV and RealHV
+        bp1 = BipolarHV([1, -1, 1, -1])
+        bp2 = BipolarHV([-1, 1, -1, 1])
+        @test similarity(bp1, bp2; method = :hamming) == 0.0
+        @test similarity(bp1, bp1; method = :hamming) == 1.0
+        @test similarity(RealHV([1.0, 2.0, 3.0, 4.0]), RealHV([1.0, 0.0, 3.0, 0.0]); method = :hamming) == 0.5
+
+        # Typed exceptions
+        @test_throws DimensionMismatch similarity(BinaryHV(; D = 4), BinaryHV(; D = 8); method = :hamming)
+        @test_throws ArgumentError similarity(bp1, bp2; method = :unknown)
+
+        # OffsetArrays in similarity matrix
+        levels = LevelEncoder(RealHV, (0, 1), 5; D = 50, seed = 1).levels
+        @test similarity(OffsetVector(levels, -2:2)) == similarity(levels)
+
+        # nearest_neighbor handles ties with unorderable keys and AbstractDict (IdDict)
+        v = BinaryHV(trues(4))
+        tied = Dict(1 + 2im => v, 3 + 4im => v)
+        τ, k, nn = nearest_neighbor(v, tied)
+        @test τ ≈ 1.0 && k in keys(tied) && nn == v
+        @test length(nearest_neighbor(v, tied, 2)) == 2
+
+        idd = IdDict(:a => BinaryHV(trues(4)), :b => BinaryHV(falses(4)))
+        @test nearest_neighbor(v, idd)[2] === :a
+        @test length(nearest_neighbor(v, idd, 2)) == 2
     end
 end

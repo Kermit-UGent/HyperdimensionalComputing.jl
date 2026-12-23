@@ -2,14 +2,11 @@
 This file implements all similarity metrics + modules for finding the closest match.
 =#
 
-using LinearAlgebra
-
-LinearAlgebra.dot(u::AbstractHV, v::AbstractHV) = dot(u.v, v.v)
-
-LinearAlgebra.dot(u::BipolarHV, v::BipolarHV) = 4dot(u.v, v.v) - 2sum(u.v) - 2sum(v.v) + length(u)
+LinearAlgebra.dot(u::HV, v::HV) where {HV <: AbstractHV} = dot(u.v, v.v)
+LinearAlgebra.dot(u::BipolarHV, v::BipolarHV) = length(u) - 2 * dist_hamming(u.v, v.v)
 
 function _sim_cos_fused(u::AbstractVector{T1}, v::AbstractVector{T2}) where {T1, T2}
-    @assert length(u) == length(v)
+    length(u) == length(v) || throw(DimensionMismatch("Vectors have to be of the same length"))
     T = promote_type(T1, T2)
     Acc = T <: Integer ? promote_type(T, Int64) : T
     d = zero(Acc)
@@ -35,7 +32,7 @@ sim_cos(u::GradedBipolarHV, v::GradedBipolarHV) = _sim_cos_fused(u.v, v.v)
 
 sim_jacc(u::AbstractVector, v::AbstractVector) = dot(u, v) / sum(ui + vi - ui * vi for (ui, vi) in zip(u, v))
 function sim_jacc(u::BitVector, v::BitVector)
-    @assert length(u) == length(v)
+    length(u) == length(v) || throw(DimensionMismatch("Vectors have to be of the same length"))
     ac, bc = u.chunks, v.chunks
     inter = 0
     uni = 0
@@ -49,9 +46,16 @@ function sim_jacc(u::BitVector, v::BitVector)
 end
 sim_jacc(u::BinaryHV, v::BinaryHV) = sim_jacc(u.v, v.v)
 
-dist_hamming(u::AbstractVector, v::AbstractVector) = sum(abs(ui - vi) for (ui, vi) in zip(u, v))
+function dist_hamming(u::AbstractVector, v::AbstractVector)
+    length(u) == length(v) || throw(DimensionMismatch("Vectors have to be of the same length"))
+    d = 0
+    for (ui, vi) in zip(u, v)
+        d += ui != vi
+    end
+    return d
+end
 function dist_hamming(u::BitVector, v::BitVector)
-    @assert length(u) == length(v)
+    length(u) == length(v) || throw(DimensionMismatch("Vectors have to be of the same length"))
     ac, bc = u.chunks, v.chunks
     d = 0
     @inbounds @simd for i in eachindex(ac, bc)
@@ -60,6 +64,7 @@ function dist_hamming(u::BitVector, v::BitVector)
     return d
 end
 dist_hamming(u::BinaryHV, v::BinaryHV) = dist_hamming(u.v, v.v)
+dist_hamming(u::BipolarHV, v::BipolarHV) = dist_hamming(u.v, v.v)
 
 similarity(u::BipolarHV, v::BipolarHV) = dot(u, v) / length(u)
 similarity(u::TernaryHV, v::TernaryHV) = _sim_cos_fused(u.v, v.v)
@@ -145,38 +150,45 @@ chancesimilarity(::Type{<:GradedHV}) = 1 / 3
 chancesimilarity(hv::AbstractHV) = chancesimilarity(typeof(hv))
 
 """
+    similarity(u::AbstractHV, v::AbstractHV)
     similarity(u::AbstractVector, v::AbstractVector; method::Symbol)
 
-Computes similarity between two (hyper)vectors using a `method` ∈
-`[:cosine, :jaccard, :hamming]`. When no method is given, a default is used
-(cosine for vectors that can have negative elements and Jaccard for those that
-only have positive elements).
+Compute the similarity between two hypervectors or plain vectors.
+
+For two hypervectors of the same type, `method` may be omitted and a type-specific
+default is used (`:cosine` for types that can take negative values, `:jaccard` for
+non-negative types — see [`similaritymetric`](@ref)). When `method` is passed
+explicitly (required for plain vectors), it must be one of `:cosine`, `:jaccard`,
+or `:hamming` (the normalized match fraction `1 - d / length(u)` in `[0, 1]`).
 """
 function similarity(u::AbstractVector, v::AbstractVector; method::Symbol)
-    @assert length(u) == length(v) "Vectors have to be of the same length"
-    methods = [:cosine, :jaccard, :hamming]
-    @assert method ∈ methods "`method` has to be one of $methods"
-    if method == :cosine
+    length(u) == length(v) || throw(DimensionMismatch("Vectors have to be of the same length"))
+    if method === :cosine
         return sim_cos(u, v)
-    elseif method == :jaccard
+    elseif method === :jaccard
         return sim_jacc(u, v)
-    elseif method == :hamming
-        return length(u) - dist_hamming(u, v)
+    elseif method === :hamming
+        return 1 - dist_hamming(u, v) / length(u)
+    else
+        throw(ArgumentError("`method` has to be one of (:cosine, :jaccard, :hamming), got $(repr(method))"))
     end
 end
 
 """
-    similarity(hvs::AbstractVector{<:AbstractHV}; [method])
+    similarity(hvs::AbstractVector{<:AbstractHV}; [method])
 
-Computes the similarity matrix for a vector of hypervectors using
-the similarity metrics defined by the pairwise version of `similarity`.
+Compute the pairwise similarity matrix for a vector of hypervectors using
+the similarity metric defined by the two-argument [`similarity`](@ref).
 """
 function similarity(hvs::AbstractVector{<:AbstractHV}; kwargs...)
     n = length(hvs)
     S = zeros(n, n)
-    for i in 1:n
-        for j in i:n
-            S[i, j] = S[j, i] = similarity(hvs[i], hvs[j]; kwargs...)
+    inds = eachindex(hvs)
+    for (i, ki) in enumerate(inds)
+        hi = hvs[ki]
+        for (j, kj) in enumerate(inds)
+            j < i && continue
+            S[i, j] = S[j, i] = similarity(hi, hvs[kj]; kwargs...)
         end
     end
     return S
@@ -185,7 +197,7 @@ end
 """
     similarity(u::AbstractHV; [method])
 
-Create a function that computes the similarity between its argument and `u`` 
+Create a function that computes the similarity between its argument and `u`
 using `similarity`, i.e. a function equivalent to `v -> similarity(u, v)`.
 """
 similarity(u::AbstractHV; kwargs...) = v -> similarity(u, v; kwargs...)
@@ -201,26 +213,51 @@ Alias for `similarity`. See `similarity` for the main documentation.
 const δ = similarity
 
 
-nearest_neighbor(u::AbstractHV, collection; kwargs...) =
-    maximum(
-    (similarity(u, xi; kwargs...), i, xi)
-        for (i, xi) in enumerate(collection)
-)
+function nearest_neighbor(u::AbstractHV, collection; kwargs...)
+    best_sim = -Inf
+    best_i = 0
+    local best_x
+    first_iter = true
+    for (i, xi) in enumerate(collection)
+        s = similarity(u, xi; kwargs...)
+        if first_iter || s > best_sim
+            best_sim = s
+            best_i = i
+            best_x = xi
+            first_iter = false
+        end
+    end
+    first_iter && throw(ArgumentError("collection must be non-empty"))
+    return (best_sim, best_i, best_x)
+end
 
-nearest_neighbor(u::AbstractHV, collection::Dict; kwargs...) =
-    maximum((similarity(u, xi; kwargs...), k, xi) for (k, xi) in collection)
+function nearest_neighbor(u::AbstractHV, collection::AbstractDict; kwargs...)
+    isempty(collection) && throw(ArgumentError("collection must be non-empty"))
+    best_sim = -Inf
+    local best_k, best_x
+    first_iter = true
+    for (k, xi) in collection
+        s = similarity(u, xi; kwargs...)
+        if first_iter || s > best_sim
+            best_sim = s
+            best_k = k
+            best_x = xi
+            first_iter = false
+        end
+    end
+    return (best_sim, best_k, best_x)
+end
 
 """
     nearest_neighbor(u::AbstractHV, collection[, k::Int]; kwargs...)
 
-Returns the element of `collection` that is most similar to `u`. 
+Returns the element of `collection` that is most similar to `u`.
 
 Function outputs `(τ, i, xi)` with `τ` the highest similarity value,
-`i` the index (or key if `collection` is a dictionary) of the closest 
-neighbor and `xi` the closest vector. `kwargs` is an optional argument
-for the similarity search.
+`i` the index (or key if `collection` is an `AbstractDict`) of the closest
+neighbor and `xi` the closest vector. `kwargs` are forwarded to [`similarity`](@ref).
 
-If a number `k` is given, the `k` closest neighbor are returned, as a sorted
+If a number `k` is given, the `k` closest neighbors are returned as a sorted
 list of `(τ, i)`.
 """
 function nearest_neighbor(u::AbstractHV, collection, k::Int; kwargs...)
@@ -228,13 +265,13 @@ function nearest_neighbor(u::AbstractHV, collection, k::Int; kwargs...)
         (similarity(u, xi; kwargs...), i)
             for (i, xi) in enumerate(collection)
     ]
-    return partialsort!(sims, 1:k, rev = true)
+    return partialsort!(sims, 1:k; by = first, rev = true)
 end
 
-function nearest_neighbor(u::AbstractHV, collection::Dict, k::Int; kwargs...)
+function nearest_neighbor(u::AbstractHV, collection::AbstractDict, k::Int; kwargs...)
     sims = [
         (similarity(u, xi; kwargs...), i)
             for (i, xi) in collection
     ]
-    return partialsort!(sims, 1:k, rev = true)
+    return partialsort!(sims, 1:k; by = first, rev = true)
 end
