@@ -2,7 +2,7 @@
 
 [![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://KERMIT-UGent.github.io/HyperdimensionalComputing.jl/stable)
 [![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://KERMIT-UGent.github.io/HyperdimensionalComputing.jl/dev)
-[![Build Status](https://github.com/MichielStock/HyperdimensionalComputing.jl/workflows/CI/badge.svg)](https://github.com/MichielStock/HyperdimensionalComputing.jl/actions)
+[![Build Status](https://github.com/KERMIT-UGent/HyperdimensionalComputing.jl/actions/workflows/test.yml/badge.svg)](https://github.com/KERMIT-UGent/HyperdimensionalComputing.jl/actions)
 [![code style: runic](https://img.shields.io/badge/code_style-%E1%9A%B1%E1%9A%A2%E1%9A%BE%E1%9B%81%E1%9A%B2-black)](https://github.com/fredrikekre/Runic.jl)
 
 <img src="/docs/src/assets/logo.png" align="right" style="padding-left:10px;" width="400"/>
@@ -17,8 +17,8 @@ alternative machine learning method that is extremely computationally efficient.
 by the distributed, holographic representation of patterns in the brain. Typically, the
 high-dimensionality is more important than the nature of the operations. This package provides
 various types of vectors (binary, graded, bipolar...) with sensible operations for
-*aggregating*, *binding* and *permutation*. Basic functionality for fitting a k-NN like
-classifier is also supported.
+*aggregating*, *binding*, and *permutation*, along with similarity metrics and
+nearest-neighbor lookup.
 
 ## Table of Contents
 

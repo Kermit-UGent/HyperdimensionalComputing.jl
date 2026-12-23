@@ -48,7 +48,6 @@ makedocs(;
         "Developer guide" => "developers.md",
     ],
     checkdocs = :exports,
-    warnonly = [:missing_docs],
 )
 
 deploydocs(; repo = "github.com/$repo_url")
