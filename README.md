@@ -5,7 +5,11 @@
 [![Build Status](https://github.com/KERMIT-UGent/HyperdimensionalComputing.jl/actions/workflows/test.yml/badge.svg)](https://github.com/KERMIT-UGent/HyperdimensionalComputing.jl/actions)
 [![code style: runic](https://img.shields.io/badge/code_style-%E1%9A%B1%E1%9A%A2%E1%9A%BE%E1%9B%81%E1%9A%B2-black)](https://github.com/fredrikekre/Runic.jl)
 
-<img src="/docs/src/assets/logo.png" align="right" style="padding-left:10px;" width="400"/>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="/docs/src/assets/logo-dark.png"/>
+  <source media="(prefers-color-scheme: light)" srcset="/docs/src/assets/logo.png"/>
+  <img alt="HyperdimensionalComputing.jl logo" src="/docs/src/assets/logo.png" align="right" style="padding-left:10px;" width="400"/>
+</picture>
 
 This package implements special types of vectors and associated methods for hyperdimensional
 computing/vector-symbolic architectures.
