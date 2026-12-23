@@ -265,12 +265,18 @@ Random.seed!(42)
         p = BipolarHV(; D = 10, seed = 1)
         @test (+p) == p
 
-        # Mixing distinct element-type parameters is incompatible for bind/unbind;
-        # Int8 bundling still accumulates in Int to avoid overflow
+        # Mixing distinct types or element-type parameters is incompatible across
+        # bind, unbind, and bundle; Int8 bundling still accumulates in Int to avoid overflow
         t8 = TernaryHV{Int8}(Int8[1, -1, 1, -1])
         t64 = TernaryHV{Int64}([1, 1, -1, -1])
         @test_throws MethodError t8 * t64
+        @test_throws MethodError bind(t8, t64)
         @test_throws MethodError unbind(t8, t64)
+        @test_throws ArgumentError bundle(AbstractHV[t8, t64])
+        @test_throws ArgumentError bundle(AbstractHV[BinaryHV(; D = 4), BipolarHV(; D = 4)])
+        @test_throws MethodError bind(FHRR(; D = 4, T = Float32), FHRR(; D = 4, T = Float64))
+        @test_throws MethodError unbind(FHRR(; D = 4, T = Float32), FHRR(; D = 4, T = Float64))
+        @test_throws ArgumentError bundle(AbstractHV[FHRR(; D = 4, T = Float32), FHRR(; D = 4, T = Float64)])
         many_t8 = [TernaryHV{Int8}(ones(Int8, 4)) for _ in 1:200]
         @test collect(bundle(many_t8)) == [200, 200, 200, 200]
         @test bundle(many_t8; normalize = true) isa TernaryHV{Int8}

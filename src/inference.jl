@@ -26,9 +26,9 @@ end
 sim_cos(u::AbstractVector, v::AbstractVector) = dot(u, v) / (norm(u) * norm(v))
 sim_cos(u::AbstractVector{<:Integer}, v::AbstractVector{<:Integer}) = _sim_cos_fused(u, v)
 sim_cos(u::BipolarHV, v::BipolarHV) = dot(u, v) / length(u)
-sim_cos(u::TernaryHV, v::TernaryHV) = _sim_cos_fused(u.v, v.v)
-sim_cos(u::RealHV, v::RealHV) = _sim_cos_fused(u.v, v.v)
-sim_cos(u::GradedBipolarHV, v::GradedBipolarHV) = _sim_cos_fused(u.v, v.v)
+sim_cos(u::HV, v::HV) where {HV <: TernaryHV} = _sim_cos_fused(u.v, v.v)
+sim_cos(u::HV, v::HV) where {HV <: RealHV} = _sim_cos_fused(u.v, v.v)
+sim_cos(u::HV, v::HV) where {HV <: GradedBipolarHV} = _sim_cos_fused(u.v, v.v)
 
 sim_jacc(u::AbstractVector, v::AbstractVector) = dot(u, v) / sum(ui + vi - ui * vi for (ui, vi) in zip(u, v))
 function sim_jacc(u::BitVector, v::BitVector)
@@ -62,13 +62,16 @@ end
 dist_hamming(u::BinaryHV, v::BinaryHV) = dist_hamming(u.v, v.v)
 dist_hamming(u::BipolarHV, v::BipolarHV) = dist_hamming(u.v, v.v)
 
+similarity(u::AbstractHV, v::AbstractHV) = throw(
+    ArgumentError("cannot compute similarity between hypervectors of different types: $(typeof(u)) and $(typeof(v))")
+)
 similarity(u::BipolarHV, v::BipolarHV) = dot(u, v) / length(u)
-similarity(u::TernaryHV, v::TernaryHV) = _sim_cos_fused(u.v, v.v)
-similarity(u::GradedBipolarHV, v::GradedBipolarHV) = _sim_cos_fused(u.v, v.v)
-similarity(u::RealHV, v::RealHV) = _sim_cos_fused(u.v, v.v)
+similarity(u::HV, v::HV) where {HV <: TernaryHV} = _sim_cos_fused(u.v, v.v)
+similarity(u::HV, v::HV) where {HV <: GradedBipolarHV} = _sim_cos_fused(u.v, v.v)
+similarity(u::HV, v::HV) where {HV <: RealHV} = _sim_cos_fused(u.v, v.v)
 similarity(u::BinaryHV, v::BinaryHV) = sim_jacc(u.v, v.v)
-similarity(u::GradedHV, v::GradedHV) = sim_jacc(u, v)
-similarity(u::FHRR, v::FHRR) = real(dot(u.v, v.v)) / length(u)
+similarity(u::HV, v::HV) where {HV <: GradedHV} = sim_jacc(u, v)
+similarity(u::HV, v::HV) where {HV <: FHRR} = real(dot(u.v, v.v)) / length(u)
 
 """
     similaritymetric(HV)

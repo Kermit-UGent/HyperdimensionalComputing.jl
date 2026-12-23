@@ -45,9 +45,17 @@ fuzzy_xor_bipol(x, y) = -(x * y) + zero(x)
 # input hypervector. Pass `rng` to override the seed (e.g. reproducible draws
 # from a caller-controlled stream), or `rng = Random.default_rng()` to recover
 # the previous, non-deterministic behaviour.
+@inline function _ensure_same_hv(::Type{HV}, hv) where {HV <: AbstractHV}
+    hv isa HV || throw(
+        ArgumentError("cannot bundle hypervectors of different types: expected $HV, got $(typeof(hv))")
+    )
+    return nothing
+end
+
 function bundle(::V, hdvs, r; rng::Union{Nothing, AbstractRNG} = nothing) where {V <: Union{BinaryHV, BipolarHV}}
     m = 0
     for hv in hdvs
+        _ensure_same_hv(V, hv)
         r .+= hv.v
         m += 1
     end
@@ -67,6 +75,7 @@ function bundle(
         normalize = false
     ) where {T}
     for hv in hdvs
+        _ensure_same_hv(TernaryHV{T}, hv)
         r .+= hv.v
     end
     normalize && return TernaryHV{T}(clamp!(r, -1, 1))
@@ -74,9 +83,10 @@ function bundle(
 end
 
 # realhv: just add + rescale with sqrt m
-function bundle(hv1::RealHV, hdvs, r)
+function bundle(hv1::HV, hdvs, r) where {HV <: RealHV}
     m = 0
     for hv in hdvs
+        _ensure_same_hv(HV, hv)
         r .+= hv.v
         m += 1
     end
@@ -84,22 +94,25 @@ function bundle(hv1::RealHV, hdvs, r)
     return RealHV(r, hv1.distr)
 end
 
-function bundle(hv1::GradedHV, hdvs, r)
+function bundle(hv1::HV, hdvs, r) where {HV <: GradedHV}
     for hv in hdvs
+        _ensure_same_hv(HV, hv)
         r .= three_pi.(r, hv.v)
     end
     return GradedHV(r, hv1.distr)
 end
 
-function bundle(hv1::GradedBipolarHV, hdvs, r)
+function bundle(hv1::HV, hdvs, r) where {HV <: GradedBipolarHV}
     for hv in hdvs
+        _ensure_same_hv(HV, hv)
         r .= three_pi_bipol.(r, hv.v)
     end
     return GradedBipolarHV(r, hv1.distr)
 end
 
-function bundle(::FHRR, hdvs, r)
+function bundle(::HV, hdvs, r) where {HV <: FHRR}
     for hv in hdvs
+        _ensure_same_hv(HV, hv)
         r .+= hv.v
     end
     r .= _unit_phasor.(r)
@@ -174,11 +187,11 @@ self-inverse ([`BinaryHV`](@ref), [`BipolarHV`](@ref)), elementwise multiplicati
 Base.bind(hv1::HV, hv2::HV) where {HV <: AbstractHV} = HV(hv1.v .* hv2.v)  # default
 Base.bind(hv1::BinaryHV, hv2::BinaryHV) = BinaryHV(hv1.v .⊻ hv2.v)
 Base.bind(hv1::BipolarHV, hv2::BipolarHV) = BipolarHV(hv1.v .⊻ hv2.v)
-Base.bind(hv1::TernaryHV, hv2::TernaryHV) = (v = hv1.v .* hv2.v; TernaryHV{eltype(v)}(v))  # inner: operands may hold accumulated counts
-Base.bind(hv1::RealHV, hv2::RealHV) = RealHV(hv1.v .* hv2.v, hv1.distr)
-Base.bind(hv1::GradedHV, hv2::GradedHV) = GradedHV(fuzzy_xor.(hv1.v, hv2.v), hv1.distr)
-Base.bind(hv1::GradedBipolarHV, hv2::GradedBipolarHV) = GradedBipolarHV(fuzzy_xor_bipol.(hv1.v, hv2.v), hv1.distr)
-Base.bind(hv1::FHRR, hv2::FHRR) = _fhrr_unchecked(hv1.v .* hv2.v)
+Base.bind(hv1::TernaryHV{T}, hv2::TernaryHV{T}) where {T} = TernaryHV{T}(hv1.v .* hv2.v)  # inner: operands may hold accumulated counts
+Base.bind(hv1::HV, hv2::HV) where {HV <: RealHV} = RealHV(hv1.v .* hv2.v, hv1.distr)
+Base.bind(hv1::HV, hv2::HV) where {HV <: GradedHV} = GradedHV(fuzzy_xor.(hv1.v, hv2.v), hv1.distr)
+Base.bind(hv1::HV, hv2::HV) where {HV <: GradedBipolarHV} = GradedBipolarHV(fuzzy_xor_bipol.(hv1.v, hv2.v), hv1.distr)
+Base.bind(hv1::HV, hv2::HV) where {HV <: FHRR} = _fhrr_unchecked(hv1.v .* hv2.v)
 Base.:*(hv1::HV, hv2::HV) where {HV <: AbstractHV} = bind(hv1, hv2)
 Base.bind(hvs::AbstractVector{<:AbstractHV}) = prod(hvs)
 Base.bind(hvs::Tuple{Vararg{AbstractHV}}) = prod(hvs)
@@ -207,8 +220,8 @@ division.
 [`bind`](@ref), [`bundle`](@ref), [`similarity`](@ref)
 """
 unbind(hv1::HV, hv2::HV) where {HV <: AbstractHV} = bind(hv1, hv2)
-unbind(hv1::FHRR, hv2::FHRR) = _fhrr_unchecked(hv1.v .* conj.(hv2.v))
-unbind(::RealHV, ::RealHV) = throw(
+unbind(hv1::HV, hv2::HV) where {HV <: FHRR} = _fhrr_unchecked(hv1.v .* conj.(hv2.v))
+unbind(::HV, ::HV) where {HV <: RealHV} = throw(
     ArgumentError(
         "real-valued MAP binding is not exactly invertible; recover bound " *
             "information with `similarity` against candidate hypervectors, or use " *

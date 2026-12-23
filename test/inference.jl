@@ -149,9 +149,12 @@ using Test
         @test similarity(bp1, bp1; method = :hamming) == 1.0
         @test similarity(RealHV([1.0, 2.0, 3.0, 4.0]), RealHV([1.0, 0.0, 3.0, 0.0]); method = :hamming) == 0.5
 
-        # Typed exceptions
+        # Typed exceptions and mixed-parameter incompatibility
         @test_throws DimensionMismatch similarity(BinaryHV(; D = 4), BinaryHV(; D = 8); method = :hamming)
         @test_throws ArgumentError similarity(bp1, bp2; method = :unknown)
+        @test_throws ArgumentError similarity(TernaryHV{Int8}(Int8[1, -1]), TernaryHV{Int64}([1, -1]))
+        @test_throws ArgumentError similarity(FHRR(; D = 4, T = Float32), FHRR(; D = 4, T = Float64))
+        @test_throws ArgumentError similarity(BinaryHV(; D = 4), BipolarHV(; D = 4))
 
         # OffsetArrays in similarity matrix
         levels = LevelEncoder(RealHV, (0, 1), 5; D = 50, seed = 1).levels
