@@ -423,14 +423,6 @@ function LevelEncoder(
     return LevelEncoder(levels, values, base, phases, β)
 end
 
-function _nearest_sorted_index(values::AbstractRange, x::Real)
-    lo, hi = first(values), last(values)
-    x ≤ lo && return firstindex(values)
-    x ≥ hi && return lastindex(values)
-    k = round(Int, (x - lo) / step(values))
-    return firstindex(values) + clamp(k, 0, length(values) - 1)
-end
-
 function _nearest_sorted_index(values::AbstractVector{<:Real}, x::Real)
     i = searchsortedfirst(values, x)
     i ≤ firstindex(values) && return firstindex(values)
@@ -709,25 +701,12 @@ rethreshold(rp::RandomProjection{HV}, θ) where {HV} =
 # the encoder's bandwidth β. `z > 0 ↦ +1, else -1` (not `sign`): a bipolar
 # element has no zero state; stored bit `true ↦ -1`, so `z .<= 0` builds the
 # BitVector directly without an intermediate Vector{Int}.
-function _ternary_nonlinearity(::Type{T}, z, θ::Real) where {T <: Integer}
-    out = Vector{T}(undef, length(z))
-    @inbounds for (i, zi) in enumerate(z)
-        out[i] = abs(zi) > θ ? (zi > 0 ? one(T) : -one(T)) : zero(T)
-    end
-    return TernaryHV{T}(out)
-end
-function _ternary_nonlinearity(::Type{T}, z, θ::AbstractVector) where {T <: Integer}
-    out = Vector{T}(undef, length(z))
-    @inbounds for (i, (zi, θi)) in enumerate(zip(z, θ))
-        out[i] = abs(zi) > θi ? (zi > 0 ? one(T) : -one(T)) : zero(T)
-    end
-    return TernaryHV{T}(out)
-end
+_ternary_elem(::Type{T}, z, θ) where {T} = abs(z) > θ ? (z > 0 ? one(T) : -one(T)) : zero(T)
 
 nonlinearity(::Type{<:BipolarHV}, z, rp) = BipolarHV(z .<= 0)
 nonlinearity(::Type{<:BinaryHV}, z, rp) = BinaryHV(z .> 0)
-nonlinearity(::Type{TernaryHV}, z, rp) = _ternary_nonlinearity(Int, z, rp.θ)
-nonlinearity(::Type{TernaryHV{T}}, z, rp) where {T <: Integer} = _ternary_nonlinearity(T, z, rp.θ)
+nonlinearity(::Type{TernaryHV}, z, rp) = TernaryHV{Int}(_ternary_elem.(Int, z, rp.θ))
+nonlinearity(::Type{TernaryHV{T}}, z, rp) where {T <: Integer} = TernaryHV{T}(_ternary_elem.(T, z, rp.θ))
 nonlinearity(::Type{<:RealHV}, z, rp) = RealHV(rp.bandwidth .* z)
 nonlinearity(::Type{<:GradedHV}, z, rp) = GradedHV(@. 1 / (1 + exp(-rp.bandwidth * z)))
 nonlinearity(::Type{<:GradedBipolarHV}, z, rp) = GradedBipolarHV(tanh.(rp.bandwidth .* z))

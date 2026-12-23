@@ -63,22 +63,14 @@ end
 # ternary: accumulate in Int to prevent overflow on narrow element types (e.g. Int8),
 # no normalization by default
 function bundle(
-        ::TernaryHV, hdvs, r;
+        ::TernaryHV{T}, hdvs, r;
         normalize = false
-    )
-    T = eltype(first(hdvs))
+    ) where {T}
     for hv in hdvs
-        T = promote_type(T, eltype(hv))
         r .+= hv.v
     end
-    if normalize
-        clamp!(r, -1, 1)
-        return TernaryHV{T}(r)
-    end
-    if T === eltype(r) || all(x -> typemin(T) ≤ x ≤ typemax(T), r)
-        return TernaryHV{T}(r)
-    end
-    return TernaryHV{eltype(r)}(r)
+    normalize && return TernaryHV{T}(clamp!(r, -1, 1))
+    return all(x -> typemin(T) ≤ x ≤ typemax(T), r) ? TernaryHV{T}(r) : TernaryHV{eltype(r)}(r)
 end
 
 # realhv: just add + rescale with sqrt m
@@ -110,11 +102,7 @@ function bundle(::FHRR, hdvs, r)
     for hv in hdvs
         r .+= hv.v
     end
-    # Guard exact phasor cancellation (0 + 0im) so normalization never produces NaN
-    @inbounds for i in eachindex(r)
-        a = abs(r[i])
-        r[i] = iszero(a) ? one(eltype(r)) : r[i] / a
-    end
+    r .= _unit_phasor.(r)
     return _fhrr_unchecked(r)
 end
 

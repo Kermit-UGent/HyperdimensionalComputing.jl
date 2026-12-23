@@ -48,11 +48,7 @@ sim_jacc(u::BinaryHV, v::BinaryHV) = sim_jacc(u.v, v.v)
 
 function dist_hamming(u::AbstractVector, v::AbstractVector)
     length(u) == length(v) || throw(DimensionMismatch("Vectors have to be of the same length"))
-    d = 0
-    for (ui, vi) in zip(u, v)
-        d += ui != vi
-    end
-    return d
+    return count(splat(!=), zip(u, v))
 end
 function dist_hamming(u::BitVector, v::BitVector)
     length(u) == length(v) || throw(DimensionMismatch("Vectors have to be of the same length"))
@@ -183,13 +179,9 @@ the similarity metric defined by the two-argument [`similarity`](@ref).
 function similarity(hvs::AbstractVector{<:AbstractHV}; kwargs...)
     n = length(hvs)
     S = zeros(n, n)
-    inds = eachindex(hvs)
-    for (i, ki) in enumerate(inds)
-        hi = hvs[ki]
-        for (j, kj) in enumerate(inds)
-            j < i && continue
-            S[i, j] = S[j, i] = similarity(hi, hvs[kj]; kwargs...)
-        end
+    off = firstindex(hvs) - 1
+    for i in 1:n, j in i:n
+        S[i, j] = S[j, i] = similarity(hvs[off + i], hvs[off + j]; kwargs...)
     end
     return S
 end
@@ -213,40 +205,11 @@ Alias for `similarity`. See `similarity` for the main documentation.
 const δ = similarity
 
 
-function nearest_neighbor(u::AbstractHV, collection; kwargs...)
-    best_sim = -Inf
-    best_i = 0
-    local best_x
-    first_iter = true
-    for (i, xi) in enumerate(collection)
-        s = similarity(u, xi; kwargs...)
-        if first_iter || s > best_sim
-            best_sim = s
-            best_i = i
-            best_x = xi
-            first_iter = false
-        end
-    end
-    first_iter && throw(ArgumentError("collection must be non-empty"))
-    return (best_sim, best_i, best_x)
-end
+nearest_neighbor(u::AbstractHV, collection; kwargs...) =
+    argmax(first, (similarity(u, xi; kwargs...), i, xi) for (i, xi) in enumerate(collection))
 
-function nearest_neighbor(u::AbstractHV, collection::AbstractDict; kwargs...)
-    isempty(collection) && throw(ArgumentError("collection must be non-empty"))
-    best_sim = -Inf
-    local best_k, best_x
-    first_iter = true
-    for (k, xi) in collection
-        s = similarity(u, xi; kwargs...)
-        if first_iter || s > best_sim
-            best_sim = s
-            best_k = k
-            best_x = xi
-            first_iter = false
-        end
-    end
-    return (best_sim, best_k, best_x)
-end
+nearest_neighbor(u::AbstractHV, collection::AbstractDict; kwargs...) =
+    argmax(first, (similarity(u, xi; kwargs...), k, xi) for (k, xi) in collection)
 
 """
     nearest_neighbor(u::AbstractHV, collection[, k::Int]; kwargs...)

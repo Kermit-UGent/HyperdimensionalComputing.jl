@@ -915,19 +915,14 @@ end
 
 Base.copy(hv::FHRR) = _fhrr_unchecked(copy(hv.v))
 
+_unit_phasor(z) = iszero(z) ? one(z) : z / abs(z)
+
 """
     normalize!(hv::FHRR)
 
 A Fourier Holographic Reduced Representation is normalized by setting the norm of each complex element to 1.
 """
-function normalize!(hv::FHRR)
-    v = hv.v
-    @inbounds for i in eachindex(v)
-        a = abs(v[i])
-        v[i] = iszero(a) ? one(eltype(v)) : v[i] / a
-    end
-    return hv
-end
+normalize!(hv::FHRR) = (hv.v .= _unit_phasor.(hv.v); hv)
 
 # ---------------------------------------------------------------------------------------  Traits
 abstract type HVTraits end
