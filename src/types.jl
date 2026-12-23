@@ -58,7 +58,9 @@ Some types extend this interface with type-specific keywords, e.g. `distr` for
 `hv[1:3]`, `hv[[1, 4]]`, logical masks — returns a plain `Vector` of element
 values, *not* a new hypervector: information in a hypervector is distributed over
 all `D` dimensions, so a slice is not itself a meaningful hypervector.
-Hypervectors are immutable; there is no `setindex!`. Equality (`==`/`isequal`)
+Hypervectors do not support `setindex!` (elementwise indexing is read-only),
+while explicit bang functions (`shift!`, `ρ!`, `normalize!`, `perturbate!`)
+mutate the underlying storage vector in-place. Equality (`==`/`isequal`)
 holds only between hypervectors of the same type — a `BinaryHV` never equals a
 `BipolarHV` — while comparison against plain vectors is elementwise.
 
@@ -87,13 +89,13 @@ julia> length(BinaryHV(:cat; D = 100))    # dimensionality is set with the keywo
 """
 abstract type AbstractHV{T} <: AbstractVector{T} end
 
+Base.IndexStyle(::Type{<:AbstractHV}) = IndexLinear()
 Base.copy(hv::HV) where {HV <: AbstractHV} = HV(copy(hv.v))
 # Scalar indexing returns the element value; non-scalar indexing (ranges, index
 # vectors, logical masks) returns a plain Vector of element values, NOT a new
 # hypervector — a slice of a hypervector is not a meaningful hypervector.
-Base.getindex(hv::AbstractHV, i::Integer) = hv.v[i]
+Base.@propagate_inbounds Base.getindex(hv::AbstractHV, i::Integer) = hv.v[i]
 Base.getindex(hv::AbstractHV, I::AbstractVector) = hv.v[I]
-Base.similar(hv::HV) where {HV <: AbstractHV} = HV(; D = length(hv))
 Base.size(hv::AbstractHV) = size(hv.v)
 Base.sum(hv::AbstractHV) = sum(hv.v)
 
@@ -139,6 +141,7 @@ julia> v
   1
   1
  -1
+```
 """
 normalize!(hv::AbstractHV) = hv
 
@@ -319,7 +322,7 @@ function BipolarHV(v::AbstractVector{<:Real})
 end
 
 # Helpers
-Base.getindex(hv::BipolarHV, i::Integer) = hv.v[i] ? -1 : 1
+Base.@propagate_inbounds Base.getindex(hv::BipolarHV, i::Integer) = hv.v[i] ? -1 : 1
 Base.getindex(hv::BipolarHV, I::AbstractVector) = ifelse.(hv.v[I], -1, 1)
 Base.sum(hv::BipolarHV) = length(hv.v) - 2sum(hv.v)
 LinearAlgebra.norm(hv::BipolarHV) = sqrt(length(hv))
@@ -449,8 +452,8 @@ end
 
 # Helpers
 Base.copy(hv::TernaryHV{T}) where {T} = TernaryHV{T}(copy(hv.v))
-Base.similar(hv::TernaryHV{T}) where {T} = TernaryHV{T}(; D = length(hv))
 normalize!(hv::TernaryHV) = (clamp!(hv.v, -1, 1); hv)
+empty_vector(hv::TernaryHV) = zeros(Int, length(hv))
 eldist(::Type{<:TernaryHV}) = 2Bernoulli(0.5) - 1
 
 # ------------------------------------------------------------------------------------ BinaryHV
@@ -603,14 +606,14 @@ julia> RealHV(; D = 8, distr = Normal(0, 5), rng = Xoshiro(1))
 
 [`AbstractHV`](@ref), [`bundle`](@ref), [`bind`](@ref), [`similarity`](@ref)
 """
-struct RealHV{T <: Real} <: AbstractHV{T}
+struct RealHV{T <: Real, Dist <: Distribution} <: AbstractHV{T}
     v::Vector{T}
-    distr::Distribution
+    distr::Dist
 
     RealHV(
         v::AbstractVector{T},
-        distr::Distribution = eldist(RealHV)
-    ) where {T <: Real} = new{T}(v, distr)
+        distr::Dist = eldist(RealHV)
+    ) where {T <: Real, Dist <: Distribution} = new{T, Dist}(v, distr)
 end
 
 # Constructors
@@ -626,7 +629,6 @@ end
 
 # Helpers
 Base.copy(hv::RealHV) = RealHV(copy(hv.v), hv.distr)
-Base.similar(hv::RealHV) = RealHV(; D = length(hv), distr = hv.distr)
 function normalize!(hv::RealHV{T}) where {T}
     v = hv.v
     n = length(v)
@@ -660,7 +662,7 @@ eldist(hv::RealHV) = hv.distr
 A graded hypervector with elements in the fuzzy-membership interval `[0, 1]`.
 Elements are drawn from a distribution with support in `[0, 1]` (uniform
 `Beta(1, 1)` by default, via the `distr` keyword); values passed as data are
-clamped to `[0, 1]`.
+validated to lie in `[0, 1]` and out-of-range values throw an `ArgumentError`.
 
 Operations follow fuzzy logic: `bind` is the fuzzy XOR
 `(1 - x) * y + x * (1 - y)`, `bundle` uses the three-valued π aggregation, and
@@ -705,16 +707,16 @@ julia> GradedHV([1.0, 0.0, 0.5]) * GradedHV([1.0, 1.0, 1.0])
 
 [`AbstractHV`](@ref), [`GradedBipolarHV`](@ref), [`bundle`](@ref), [`bind`](@ref), [`similarity`](@ref)
 """
-struct GradedHV{T <: Real} <: AbstractHV{T}
+struct GradedHV{T <: Real, Dist <: Distribution} <: AbstractHV{T}
     v::Vector{T}
-    distr::Distribution
+    distr::Dist
 
     function GradedHV(
             v::AbstractVector{T},
-            distr::Distribution = eldist(GradedHV)
-        ) where {T <: Real}
+            distr::Dist = eldist(GradedHV)
+        ) where {T <: Real, Dist <: Distribution}
         all(x -> 0 ≤ x ≤ 1, v) || throw(ArgumentError("GradedHV elements must lie in [0, 1]"))
-        return new{T}(v, distr)
+        return new{T, Dist}(v, distr)
     end
 end
 
@@ -725,15 +727,14 @@ function GradedHV(;
         seed::Union{Integer, Nothing} = nothing,
         rng::AbstractRNG = Random.default_rng()
     )
-    @assert 0 ≤ minimum(distr) < maximum(distr) ≤ 1 "Provide `distr` with support in [0,1]"
+    0 ≤ minimum(distr) < maximum(distr) ≤ 1 ||
+        throw(ArgumentError("Provide `distr` with support in [0, 1]"))
     rng_instance = isnothing(seed) ? rng : Xoshiro(seed)
     return GradedHV(rand(rng_instance, distr, D), distr)
 end
 
 # Helpers
 Base.copy(hv::GradedHV) = GradedHV(copy(hv.v), hv.distr)
-Base.similar(hv::GradedHV) = GradedHV(; D = length(hv), distr = hv.distr)
-Base.zeros(hv::GradedHV) = fill!(similar(hv.v), one(eltype(hv.v)) / 2)
 normalize!(hv::GradedHV) = (clamp!(hv.v, 0, 1); hv)
 eldist(::Type{<:GradedHV}) = Beta(1, 1)
 eldist(hv::GradedHV) = hv.distr
@@ -749,7 +750,8 @@ empty_vector(hv::GradedHV) = fill!(zero(hv.v), 0.5)
 A graded bipolar hypervector with elements in `[-1, 1]`, the bipolar counterpart of
 [`GradedHV`](@ref). Elements are drawn from a distribution with support in `[-1, 1]`
 (the scaled uniform `2Beta(1, 1) - 1` by default, via the `distr` keyword); values
-passed as data are clamped to `[-1, 1]`.
+passed as data are validated to lie in `[-1, 1]` and out-of-range values throw an
+`ArgumentError`.
 
 Operations are the fuzzy-logic operations of [`GradedHV`](@ref) mapped to the
 bipolar interval: `bind` is fuzzy XOR and `bundle` the three-valued π aggregation,
@@ -795,16 +797,16 @@ julia> GradedBipolarHV([-1.0, 0.0, 1.0]) * GradedBipolarHV([1.0, 1.0, 1.0])
 
 [`AbstractHV`](@ref), [`GradedHV`](@ref), [`bundle`](@ref), [`bind`](@ref), [`similarity`](@ref)
 """
-struct GradedBipolarHV{T <: Real} <: AbstractHV{T}
+struct GradedBipolarHV{T <: Real, Dist <: Distribution} <: AbstractHV{T}
     v::Vector{T}
-    distr::Distribution
+    distr::Dist
 
     function GradedBipolarHV(
             v::AbstractVector{T},
-            distr::Distribution = eldist(GradedBipolarHV)
-        ) where {T <: Real}
+            distr::Dist = eldist(GradedBipolarHV)
+        ) where {T <: Real, Dist <: Distribution}
         all(x -> -1 ≤ x ≤ 1, v) || throw(ArgumentError("GradedBipolarHV elements must lie in [-1, 1]"))
-        return new{T}(v, distr)
+        return new{T, Dist}(v, distr)
     end
 end
 
@@ -814,14 +816,14 @@ function GradedBipolarHV(;
         seed::Union{Integer, Nothing} = nothing,
         rng::AbstractRNG = Random.default_rng()
     )
-    @assert -1 ≤ minimum(distr) < maximum(distr) ≤ 1 "Provide `distr` with support in [-1,1]"
+    -1 ≤ minimum(distr) < maximum(distr) ≤ 1 ||
+        throw(ArgumentError("Provide `distr` with support in [-1, 1]"))
     rng_instance = isnothing(seed) ? rng : Xoshiro(seed)
     return GradedBipolarHV(rand(rng_instance, distr, D), distr)
 end
 
 # Helpers
 Base.copy(hv::GradedBipolarHV) = GradedBipolarHV(copy(hv.v), hv.distr)
-Base.similar(hv::GradedBipolarHV) = GradedBipolarHV(; D = length(hv), distr = hv.distr)
 normalize!(hv::GradedBipolarHV) = (clamp!(hv.v, -1, 1); hv)
 eldist(::Type{<:GradedBipolarHV}) = 2Beta(1, 1) - 1
 eldist(hv::GradedBipolarHV) = hv.distr
@@ -912,7 +914,6 @@ function FHRR(;
 end
 
 Base.copy(hv::FHRR) = _fhrr_unchecked(copy(hv.v))
-Base.similar(hv::FHRR{<:Complex{R}}) where {R} = _fhrr_unchecked(cis.(R(2π) .* rand(R, length(hv))))
 
 """
     normalize!(hv::FHRR)
@@ -920,7 +921,11 @@ Base.similar(hv::FHRR{<:Complex{R}}) where {R} = _fhrr_unchecked(cis.(R(2π) .* 
 A Fourier Holographic Reduced Representation is normalized by setting the norm of each complex element to 1.
 """
 function normalize!(hv::FHRR)
-    hv.v ./= abs.(hv.v)
+    v = hv.v
+    @inbounds for i in eachindex(v)
+        a = abs(v[i])
+        v[i] = iszero(a) ? one(eltype(v)) : v[i] / a
+    end
     return hv
 end
 
