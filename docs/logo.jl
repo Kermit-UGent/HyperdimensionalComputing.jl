@@ -1,80 +1,101 @@
-# Generate the HyperdimensionalComputing.jl logo.
+# Generate the HyperdimensionalComputing.jl logo (light and dark variants).
 #
-# The logo is the Julia trefoil rendered in a "hyperdimensional" style: each of
-# the three lobes is a dense hypervector, drawn as a disc of grid-packed dots
-# whose sizes are randomized to give a halftone-like texture.
+# The logo is a 4-dimensional hypercube projected onto the plane (the regular
+# octagonal Coxeter B₄ Petrie zonogon), tiled into 6 faces in the four Julia
+# colors. Its 16 vertices are all 4-bit binary hypervectors.
 #
 # Run with:  julia --project=docs docs/logo.jl
 # (or plain `julia docs/logo.jl` if CairoMakie is in your global environment)
 
 using CairoMakie
-using Random
 
-# Julia brand colors
-const JULIA_GREEN = colorant"#389826"
-const JULIA_RED = colorant"#CB3C33"
-const JULIA_PURPLE = colorant"#9558B2"
+# Julia brand colors (light and dark theme palettes)
+const PALETTE_LIGHT = (
+    purple = colorant"#9558B2",
+    green = colorant"#389826",
+    blue = colorant"#4063D8",
+    red = colorant"#CB3C33",
+)
+
+const PALETTE_DARK = (
+    purple = colorant"#B37BCD",
+    green = colorant"#4DB339",
+    blue = colorant"#6F8CF0",
+    red = colorant"#E2574E",
+)
 
 """
-    disc_dots(cx, cy, R; spacing = 1.0)
+    inset_rhombus(origin, u, v, inset)
 
-Return the centers of a square lattice of points (spacing `spacing`) that fall
-inside the disc of radius `R` centered at `(cx, cy)`.
+Return the 4 vertices of the parallelogram spanned by `u` and `v` at `origin`,
+shrunk inward perpendicularly from every edge by `inset`.
 """
-function disc_dots(cx, cy, R; spacing = 1.0)
-    pts = Point2f[]
-    n = ceil(Int, R / spacing)
-    for i in (-n):n, j in (-n):n
-        x, y = i * spacing, j * spacing
-        if x^2 + y^2 <= R^2
-            push!(pts, Point2f(cx + x, cy + y))
-        end
-    end
-    return pts
+function inset_rhombus(origin::Point2f, u::Point2f, v::Point2f, inset::Real)
+    len_u = hypot(u[1], u[2])
+    len_v = hypot(v[1], v[2])
+    sinθ = abs(u[1] * v[2] - u[2] * v[1]) / (len_u * len_v)
+    δu = inset / (len_u * sinθ)
+    δv = inset / (len_v * sinθ)
+    return Point2f[
+        origin + δu * u + δv * v,
+        origin + (1 - δu) * u + δv * v,
+        origin + (1 - δu) * u + (1 - δv) * v,
+        origin + δu * u + (1 - δv) * v,
+    ]
 end
 
 """
-    dot_sizes(rng, n; spacing = 1.0)
+    hypercube_faces(palette; inset = 0.048)
 
-Randomized marker diameters (in data units) for `n` dots. Most dots are near a
-full lattice cell; a minority shrink toward zero to create the halftone look.
+Return `(color, vertices)` pairs for the 6 front-facing rhombi of the 4D
+hypercube projected onto the regular octagon centered at the origin, with unit
+basis vectors and uniform edge inset `inset`.
 """
-function dot_sizes(rng, n; spacing = 1.0)
-    s = spacing .* (0.3 .+ 0.7 .* rand(rng, n))   # base range ~[0.30, 1.0]
-    tiny = rand(rng, n) .< 0.12                       # ~12% become tiny specks
-    s[tiny] .*= 0.25
-    return s
-end
+function hypercube_faces(palette; inset::Real = 0.048)
+    # 4 unit basis vectors at 45° intervals (pointing downward from the top vertex)
+    e₁ = Point2f(-cosd(22.5), -sind(22.5))
+    e₂ = Point2f(-sind(22.5), -cosd(22.5))
+    e₃ = Point2f(sind(22.5), -cosd(22.5))
+    e₄ = Point2f(cosd(22.5), -sind(22.5))
 
-function make_logo(; seed = 42, spacing = 1.0, R = 6.5, ρ = 9.0)
-    rng = MersenneTwister(seed)
+    # Shift so the projected octagon is centered at (0, 0)
+    top = -(e₁ + e₂ + e₃ + e₄) / 2
 
-    # Lobe centers: equilateral triangle (top / bottom-left / bottom-right).
-    lobes = [
-        (JULIA_GREEN, Point2f(0.0, ρ)),
-        (JULIA_RED, Point2f(-ρ * cosd(30), -ρ * sind(30))),
-        (JULIA_PURPLE, Point2f(ρ * cosd(30), -ρ * sind(30))),
+    # All C(4, 2) = 6 pairs of basis vectors tile the octagonal zonogon
+    raw_faces = [
+        (palette.purple, top, e₁, e₄),
+        (palette.green, top + e₁, e₄, e₂),
+        (palette.green, top + e₄, e₁, e₃),
+        (palette.blue, top + e₁ + e₄, e₂, e₃),
+        (palette.red, top + e₁ + e₂, e₄, e₃),
+        (palette.red, top + e₃ + e₄, e₁, e₂),
     ]
 
-    fig = Figure(; size = (1200, 1200), backgroundcolor = :transparent)
+    return [(color, inset_rhombus(o, u, v, inset)) for (color, o, u, v) in raw_faces]
+end
+
+function make_logo(palette; inset::Real = 0.048, size = (400, 400), margin::Real = 0.2)
+    fig = Figure(; size = size, backgroundcolor = :transparent, figure_padding = 0)
     ax = Axis(fig[1, 1]; aspect = DataAspect(), backgroundcolor = :transparent)
     hidespines!(ax)
     hidedecorations!(ax)
 
-    for (color, c) in lobes
-        pts = disc_dots(c[1], c[2], R; spacing = spacing)
-        sz = dot_sizes(rng, length(pts); spacing = spacing)
-        scatter!(ax, pts; markersize = sz, markerspace = :data, color = color, strokecolor = :transparent)
+    for (color, verts) in hypercube_faces(palette; inset = inset)
+        poly!(ax, verts; color = color, strokewidth = 0)
     end
 
-    limits!(ax, -ρ - R - 1, ρ + R + 1, -ρ * sind(30) - R - 1, ρ + R + 1)
+    half_span = cosd(22.5) + sind(22.5) + margin
+    limits!(ax, -half_span, half_span, -half_span, half_span)
     return fig
 end
 
-fig = make_logo()
-
 assets = joinpath(@__DIR__, "src", "assets")
 mkpath(assets)
-save(joinpath(assets, "logo.svg"), fig)
-save(joinpath(assets, "logo.png"), fig; px_per_unit = 2)
-@info "Saved logo to $assets"
+
+for (suffix, palette) in (("", PALETTE_LIGHT), ("-dark", PALETTE_DARK))
+    fig = make_logo(palette)
+    save(joinpath(assets, "logo$suffix.svg"), fig)
+    save(joinpath(assets, "logo$suffix.png"), fig; px_per_unit = 2)
+end
+
+@info "Saved light and dark logos to $assets"
